@@ -56,11 +56,11 @@ export function waveFor(level) {
 export function specFor(difficulty, level) {
   const wave = waveFor(level);
   const bases = {
-    easy: [48, 58, 66, 76, 50],
-    medium: [86, 100, 112, 124, 92],
-    hard: [126, 142, 156, 170, 132],
+    easy: [62, 74, 84, 96, 66],
+    medium: [108, 124, 138, 152, 114],
+    hard: [148, 164, 178, 192, 154],
   }[difficulty];
-  const caps = { easy: [40, 80], medium: [80, 130], hard: [120, 180] }[difficulty];
+  const caps = { easy: [48, 120], medium: [90, 180], hard: [130, 220] }[difficulty];
   const creepAdd = wave.creep * (difficulty === 'easy' ? 10 : 14);
   const target = clamp(Math.round(bases[wave.phaseIndex] + creepAdd), caps[0], caps[1]);
   const blockChance = {
@@ -68,8 +68,13 @@ export function specFor(difficulty, level) {
     medium: [0.26, 0.36, 0.46, 0.56, 0.28],
     hard: [0.34, 0.44, 0.54, 0.62, 0.36],
   }[difficulty][wave.phaseIndex];
+  const crossRate = {
+    easy: [0.32, 0.36, 0.42, 0.48, 0.34],
+    medium: [0.4, 0.44, 0.5, 0.56, 0.42],
+    hard: [0.46, 0.5, 0.56, 0.62, 0.48],
+  }[difficulty][wave.phaseIndex];
   const lives = difficulty === 'easy' ? null : difficulty === 'medium' ? 5 : 3;
-  return { difficulty, level, ...wave, target, blockChance, lives, caps };
+  return { difficulty, level, ...wave, target, blockChance, crossRate, lives, caps };
 }
 
 function shapeNameFor(level, phaseIndex, rng) {
@@ -184,6 +189,25 @@ function packFace(gw, gh, rng, blockChance) {
   const body = new Int16Array(gw * gh);
   body.fill(-1);
   const at = (u, v) => u + v * gw;
+  const reserved = new Set();
+  const borderKeys = [];
+  for (let u = 0; u < gw; u++) {
+    borderKeys.push(u + ',0');
+    if (gh > 1) borderKeys.push(u + ',' + (gh - 1));
+  }
+  for (let v = 1; v < gh - 1; v++) {
+    borderKeys.push('0,' + v);
+    if (gw > 1) borderKeys.push(gw - 1 + ',' + v);
+  }
+  for (let i = borderKeys.length - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    const tmp = borderKeys[i];
+    borderKeys[i] = borderKeys[j];
+    borderKeys[j] = tmp;
+  }
+  const keep = Math.max(4, Math.round(borderKeys.length * 0.58));
+  for (let i = 0; i < keep && i < borderKeys.length; i++) reserved.add(borderKeys[i]);
+  const held = (u, v) => body[at(u, v)] !== -1 || reserved.has(u + ',' + v);
   const arrows = [];
   const lanes = [];
 
@@ -221,7 +245,7 @@ function packFace(gw, gh, rng, blockChance) {
     for (let t = 0; t < tries; t++) {
       const u0 = (rng() * gw) | 0;
       const v0 = (rng() * gh) | 0;
-      if (body[at(u0, v0)] !== -1) continue;
+      if (held(u0, v0)) continue;
       const path = [{ u: u0, v: v0 }];
       const seen = new Set([u0 + ',' + v0]);
       let want = 4;
@@ -238,7 +262,7 @@ function packFace(gw, gh, rng, blockChance) {
           const nv = cur.v + DIRS[d].y;
           if (nu < 0 || nv < 0 || nu >= gw || nv >= gh) continue;
           const k = nu + ',' + nv;
-          if (seen.has(k) || body[at(nu, nv)] !== -1) continue;
+          if (seen.has(k) || held(nu, nv)) continue;
           opts.push({ d, u: nu, v: nv, w: d === prev ? 4 : 1 });
         }
         if (!opts.length) break;
@@ -311,8 +335,8 @@ function packFace(gw, gh, rng, blockChance) {
   }
 
   const area = gw * gh;
-  pass('long', 10, Math.max(1, Math.round((area * 0.18) / 13)));
-  pass('mid', 14, Math.max(1, Math.round((area * 0.22) / 8)));
+  pass('long', 6, Math.max(1, Math.round((area * 0.05) / 14)));
+  pass('mid', 8, Math.max(1, Math.round((area * 0.08) / 8)));
 
   const border = [];
   for (let u = 0; u < gw; u++) {
@@ -330,12 +354,12 @@ function packFace(gw, gh, rng, blockChance) {
     border[j] = tmp;
   }
   for (const e of border) {
-    if (body[at(e.u, e.v)] !== -1) continue;
+    if (held(e.u, e.v)) continue;
     const inn = e.out ^ 1;
     const path = [{ u: e.u, v: e.v }];
     const seen = new Set([e.u + ',' + e.v]);
     let prev = inn;
-    const want = 3 + ((rng() * 6) | 0);
+    const want = 2 + ((rng() * 3) | 0);
     while (path.length < want) {
       const cur = path[path.length - 1];
       let nd = -1;
@@ -348,7 +372,7 @@ function packFace(gw, gh, rng, blockChance) {
         const y = cur.v + DIRS[d].y;
         if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
         const k = x + ',' + y;
-        if (seen.has(k) || body[at(x, y)] !== -1) continue;
+        if (seen.has(k) || held(x, y)) continue;
         const w = path.length === 1 ? (d === inn ? 6 : 1) : d === prev ? 3 : 1;
         if (w > bestW) {
           bestW = w;
@@ -372,7 +396,7 @@ function packFace(gw, gh, rng, blockChance) {
   }
 
   function growAt(u0, v0) {
-    if (body[at(u0, v0)] !== -1) return null;
+    if (held(u0, v0)) return null;
     const path = [{ u: u0, v: v0 }];
     const seen = new Set([u0 + ',' + v0]);
     const want = 2 + ((rng() * 3) | 0);
@@ -389,7 +413,7 @@ function packFace(gw, gh, rng, blockChance) {
         const y = cur.v + DIRS[d].y;
         if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
         const k = x + ',' + y;
-        if (seen.has(k) || body[at(x, y)] !== -1) continue;
+        if (seen.has(k) || held(x, y)) continue;
         const w = d === prev ? 3 : 1;
         if (w > bestW) {
           bestW = w;
@@ -426,7 +450,7 @@ function packFace(gw, gh, rng, blockChance) {
     let added = 0;
     for (let v = 0; v < gh; v++) {
       for (let u = 0; u < gw; u++) {
-        if (body[at(u, v)] !== -1) continue;
+        if (held(u, v)) continue;
         const snake = growAt(u, v);
         if (!snake) continue;
         commit(snake);
@@ -486,27 +510,420 @@ function buildFaces(shapeName, g, rng, blockChance) {
   return { faces, arrows, covered, cellCount, voxels };
 }
 
-function faceSolvable(arrows) {
-  const byFace = new Map();
-  for (const a of arrows) {
-    if (!byFace.has(a.face)) byFace.set(a.face, []);
-    byFace.get(a.face).push(a);
+export function arrowCells(arrow) {
+  const out = [];
+  if (arrow.tail) {
+    for (const c of arrow.tail) out.push(c);
   }
-  for (const list of byFace.values()) {
-    const order = list.slice().sort((a, b) => a.removal - b.removal);
-    const alive = new Set(order.map((a) => a.id));
-    const body = new Map();
-    for (const a of order) {
-      for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+  for (const c of arrow.cells) out.push({ face: c.face != null ? c.face : arrow.face, u: c.u, v: c.v });
+  return out;
+}
+
+function cellKey(face, u, v) {
+  return face + ':' + u + ',' + v;
+}
+
+function worldOnFace(face, u, v) {
+  const fu = (u + 0.5) / face.gw;
+  const fv = (v + 0.5) / face.gh;
+  return [
+    face.ox + face.u[0] * fu * face.su + face.v[0] * fv * face.sv,
+    face.oy + face.u[1] * fu * face.su + face.v[1] * fv * face.sv,
+    face.oz + face.u[2] * fu * face.su + face.v[2] * fv * face.sv,
+  ];
+}
+
+function faceCellAt(faces, point) {
+  let best = null;
+  let bestN = 0.2;
+  for (const face of faces) {
+    const dx = point[0] - face.ox;
+    const dy = point[1] - face.oy;
+    const dz = point[2] - face.oz;
+    const uu = dx * face.u[0] + dy * face.u[1] + dz * face.u[2];
+    const vv = dx * face.v[0] + dy * face.v[1] + dz * face.v[2];
+    const nn = dx * face.n[0] + dy * face.n[1] + dz * face.n[2];
+    const ad = Math.abs(nn);
+    if (ad > bestN) continue;
+    if (uu < -0.04 || vv < -0.04 || uu > face.su + 0.04 || vv > face.sv + 0.04) continue;
+    const u = Math.max(0, Math.min(face.gw - 1, Math.floor((uu / face.su) * face.gw)));
+    const v = Math.max(0, Math.min(face.gh - 1, Math.floor((vv / face.sv) * face.gh)));
+    best = { face: face.id, u, v };
+    bestN = ad;
+  }
+  return best;
+}
+
+function stepAcross(faces, face, u, v, dir) {
+  const d = DIRS[dir];
+  const nu = u + d.x;
+  const nv = v + d.y;
+  if (nu >= 0 && nv >= 0 && nu < face.gw && nv < face.gh) return null;
+  const along = d.x !== 0 ? face.u : face.v;
+  const sign = d.x !== 0 ? d.x : d.y;
+  const step = d.x !== 0 ? face.su / face.gw : face.sv / face.gh;
+  const center = worldOnFace(face, u, v);
+  const edge = [
+    center[0] + along[0] * sign * step * 0.55,
+    center[1] + along[1] * sign * step * 0.55,
+    center[2] + along[2] * sign * step * 0.55,
+  ];
+  const probe = [
+    edge[0] + along[0] * sign * step * 0.35 - face.n[0] * step * 0.45,
+    edge[1] + along[1] * sign * step * 0.35 - face.n[1] * step * 0.45,
+    edge[2] + along[2] * sign * step * 0.35 - face.n[2] * step * 0.45,
+  ];
+  const hit = faceCellAt(faces, probe);
+  if (!hit || hit.face === face.id) return null;
+  return hit;
+}
+
+function addCrossEdges(puzzle, rng, rate) {
+  const faces = puzzle.faces;
+  const arrows = puzzle.arrows;
+  const body = new Map();
+  for (const a of arrows) {
+    for (const c of a.cells) body.set(cellKey(a.face, c.u, c.v), a.id);
+  }
+  const laneOwner = new Map();
+  for (const a of arrows) {
+    for (const c of a.lane) {
+      const k = cellKey(a.face, c.u, c.v);
+      const prev = laneOwner.get(k);
+      if (!prev || a.removal < prev.removal) laneOwner.set(k, a);
     }
-    for (const a of order) {
-      for (const c of a.lane) {
-        const id = body.get(a.face + ':' + c.u + ',' + c.v);
-        if (id != null && alive.has(id)) return false;
+  }
+  const order = arrows.slice();
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    const tmp = order[i];
+    order[i] = order[j];
+    order[j] = tmp;
+  }
+  let crossed = 0;
+  let hops = 0;
+  let rejects = 0;
+  const goal = Math.round(arrows.length * rate);
+  for (const arrow of order) {
+    if (crossed >= goal) break;
+    if (arrow.cells.length < 2) continue;
+    const face = faces[arrow.face];
+    const tail = arrow.cells[0];
+    const nxt = arrow.cells[1];
+    const back = nxt.u !== tail.u ? (nxt.u > tail.u ? 1 : 0) : nxt.v > tail.v ? 3 : 2;
+    const head = arrow.cells[arrow.cells.length - 1];
+    const tries = [0, 1, 2, 3].filter((d) => d !== back).map((dir) => ({ dir, u: tail.u, v: tail.v, end: 'tail' }));
+    tries.push({ dir: arrow.dir, u: head.u, v: head.v, end: 'head' });
+    let tailBest = null;
+    let headBest = null;
+    for (const attempt of tries) {
+      const dir = attempt.dir;
+      const hop = stepAcross(faces, face, attempt.u, attempt.v, dir);
+      if (!hop) continue;
+      hops++;
+      if (body.has(cellKey(hop.face, hop.u, hop.v))) continue;
+      const owner = laneOwner.get(cellKey(hop.face, hop.u, hop.v));
+      if (owner && owner.id !== arrow.id && owner.removal < arrow.removal) continue;
+      const nf = faces[hop.face];
+      const path = [hop];
+      const seen = new Set([cellKey(hop.face, hop.u, hop.v)]);
+      const want = 3 + ((rng() * 4) | 0);
+      let prev = -1;
+      let blocks = owner && owner.removal > arrow.removal ? 1 : 0;
+      while (path.length < want) {
+        const cur = path[path.length - 1];
+        let pick = null;
+        let bestW = -1;
+        for (let d = 0; d < 4; d++) {
+          if (prev >= 0 && d === (prev ^ 1)) continue;
+          const u = cur.u + DIRS[d].x;
+          const v = cur.v + DIRS[d].y;
+          if (u < 0 || v < 0 || u >= nf.gw || v >= nf.gh) continue;
+          const k = cellKey(hop.face, u, v);
+          if (seen.has(k) || body.has(k)) continue;
+          const own = laneOwner.get(k);
+          if (own && own.id !== arrow.id && own.removal < arrow.removal) continue;
+          const w = (d === prev ? 3 : 1) + (own && own.removal > arrow.removal ? 4 : 0);
+          if (w > bestW) {
+            bestW = w;
+            pick = { d, u, v, own };
+          }
+        }
+        if (!pick) break;
+        path.push({ face: hop.face, u: pick.u, v: pick.v });
+        seen.add(cellKey(hop.face, pick.u, pick.v));
+        if (pick.own && pick.own.removal > arrow.removal) blocks++;
+        prev = pick.d;
       }
-      alive.delete(a.id);
-      for (const c of a.cells) body.delete(a.face + ':' + c.u + ',' + c.v);
+      if (!path.length) continue;
+      const score = blocks * 6 + path.length + rng();
+      const slot = attempt.end === 'head' ? 'head' : 'tail';
+      if (slot === 'head') {
+        if (!headBest || score > headBest.score) headBest = { path, blocks, score, dir };
+      } else if (!tailBest || score > tailBest.score) tailBest = { path, blocks, score };
     }
+    let placed = false;
+    if (headBest) {
+      const best = headBest;
+      const extra = best.path;
+      const nh = extra[extra.length - 1];
+      const prev = extra.length > 1 ? extra[extra.length - 2] : { u: head.u, v: head.v };
+      const dx = nh.u - prev.u;
+      const dy = nh.v - prev.v;
+      let nd = best.dir;
+      if (dx === 1) nd = 0;
+      else if (dx === -1) nd = 1;
+      else if (dy === 1) nd = 2;
+      else if (dy === -1) nd = 3;
+      const nf = faces[nh.face];
+      let outward = null;
+      for (let d = 0; d < 4; d++) {
+        const x = nh.u + DIRS[d].x;
+        const y = nh.v + DIRS[d].y;
+        if (x < 0 || y < 0 || x >= nf.gw || y >= nf.gh) outward = d;
+      }
+      if (outward != null) nd = outward;
+      const lane = laneCells(nh.u, nh.v, nd, nf.gw, nf.gh, null) || [];
+      let blockedLater = false;
+      for (const c of lane) {
+        const id = body.get(cellKey(nh.face, c.u, c.v));
+        if (id == null || id === arrow.id) continue;
+        const other = arrows[id];
+        if (other && other.removal > arrow.removal) blockedLater = true;
+      }
+      if (!blockedLater && !extra.some((c) => body.has(cellKey(c.face, c.u, c.v)))) {
+        const oldFace = arrow.face;
+        arrow.cells = arrow.cells
+          .map((c) => ({ u: c.u, v: c.v, face: c.face != null ? c.face : oldFace }))
+          .concat(extra);
+        arrow.crossFrom = oldFace;
+        arrow.face = nh.face;
+        arrow.dir = nd;
+        arrow.lane = lane;
+        arrow.cross = true;
+        for (const c of extra) body.set(cellKey(c.face, c.u, c.v), arrow.id);
+        crossed++;
+        placed = true;
+      }
+    }
+    if (placed) continue;
+    if (!tailBest) continue;
+    const best = tailBest;
+    const tailCells = best.path.slice().reverse();
+    arrow.tail = tailCells;
+    arrow.cross = true;
+    for (const c of tailCells) body.set(cellKey(c.face, c.u, c.v), arrow.id);
+    crossed++;
+  }
+  let covered = 0;
+  const seen = new Set();
+  for (const a of arrows) {
+    for (const c of arrowCells(a)) {
+      const k = cellKey(c.face, c.u, c.v);
+      if (!seen.has(k)) {
+        seen.add(k);
+        covered++;
+      }
+    }
+  }
+  puzzle.covered = covered;
+  puzzle.crossCount = crossed;
+}
+
+function fillGaps(puzzle) {
+  const faces = puzzle.faces;
+  const arrows = puzzle.arrows;
+  const occ = new Set();
+  for (const a of arrows) for (const c of arrowCells(a)) occ.add(cellKey(c.face, c.u, c.v));
+  let removal = arrows.reduce((m, a) => Math.min(m, a.removal), 0) - 1;
+  let id = arrows.reduce((m, a) => Math.max(m, a.id), 0) + 1;
+  const cap = Math.max(6, Math.round(arrows.length * 0.22));
+  let added = 0;
+  for (let faceId = 0; faceId < faces.length && added < cap; faceId++) {
+    const face = faces[faceId];
+    const pending = [];
+    for (let v = 0; v < face.gh; v++) {
+      for (let u = 0; u < face.gw; u++) {
+        if (!occ.has(cellKey(faceId, u, v))) pending.push({ u, v });
+      }
+    }
+    const claimed = new Set();
+    for (const start of pending) {
+      if (added >= cap) break;
+      const crossNow = arrows.filter((a) => a.cross).length / arrows.length;
+      if (added > 6 && crossNow < 0.24) break;
+      if (claimed.has(start.u + ',' + start.v)) continue;
+      const path = [start];
+      const local = new Set([start.u + ',' + start.v]);
+      let prev = -1;
+      while (path.length < 4) {
+        const cur = path[path.length - 1];
+        let pick = null;
+        for (let d = 0; d < 4; d++) {
+          if (prev >= 0 && d === (prev ^ 1)) continue;
+          const u = cur.u + DIRS[d].x;
+          const v = cur.v + DIRS[d].y;
+          if (u < 0 || v < 0 || u >= face.gw || v >= face.gh) continue;
+          const kk = u + ',' + v;
+          if (local.has(kk) || claimed.has(kk) || occ.has(cellKey(faceId, u, v))) continue;
+          pick = { d, u, v };
+          if (d === prev) break;
+        }
+        if (!pick) break;
+        path.push({ u: pick.u, v: pick.v });
+        local.add(pick.u + ',' + pick.v);
+        prev = pick.d;
+      }
+      let placed = null;
+      const opts = path.length > 1 ? [path, path.slice().reverse()] : [path];
+      for (const cells of opts) {
+        const head = cells[cells.length - 1];
+        const prevC = cells.length > 1 ? cells[cells.length - 2] : null;
+        for (let d = 0; d < 4; d++) {
+          if (prevC) {
+            const dx = head.u - prevC.u;
+            const dy = head.v - prevC.v;
+            const forward = dx === 1 ? 0 : dx === -1 ? 1 : dy === 1 ? 2 : 3;
+            if (d !== forward) continue;
+          }
+          const x = head.u + DIRS[d].x;
+          const y = head.v + DIRS[d].y;
+          const off = x < 0 || y < 0 || x >= face.gw || y >= face.gh;
+          const lane = laneCells(head.u, head.v, d, face.gw, face.gh, null);
+          const hits = lane.some((c) => {
+            if (cells.some((p) => p.u === c.u && p.v === c.v)) return false;
+            return occ.has(cellKey(faceId, c.u, c.v)) || claimed.has(c.u + ',' + c.v);
+          });
+          if (hits) continue;
+          if (!off && lane.length > 2) continue;
+          placed = { cells, dir: d, lane };
+          break;
+        }
+        if (placed) break;
+      }
+      if (!placed) continue;
+      for (const c of placed.cells) {
+        claimed.add(c.u + ',' + c.v);
+        occ.add(cellKey(faceId, c.u, c.v));
+      }
+      arrows.push({
+        id: id++,
+        face: faceId,
+        cells: placed.cells,
+        dir: placed.dir,
+        lane: placed.lane,
+        removal: removal--,
+      });
+      added++;
+    }
+  }
+  puzzle.covered = occ.size;
+}
+
+function addSeamArrows(puzzle, rng, rate) {
+  const faces = puzzle.faces;
+  const arrows = puzzle.arrows;
+  const occ = new Set();
+  for (const a of arrows) for (const c of arrowCells(a)) occ.add(cellKey(c.face, c.u, c.v));
+  const have = arrows.filter((a) => a.cross).length;
+  let need = Math.ceil((rate * arrows.length - have) / Math.max(0.2, 1 - rate));
+  if (need < 1) {
+    puzzle.covered = occ.size;
+    return;
+  }
+  const seams = [];
+  for (let fi = 0; fi < faces.length; fi++) {
+    const face = faces[fi];
+    for (let v = 0; v < face.gh; v++) {
+      for (let u = 0; u < face.gw; u++) {
+        const edge = u === 0 || v === 0 || u === face.gw - 1 || v === face.gh - 1;
+        if (!edge || occ.has(cellKey(fi, u, v))) continue;
+        for (let d = 0; d < 4; d++) {
+          const hop = stepAcross(faces, face, u, v, d);
+          if (!hop || occ.has(cellKey(hop.face, hop.u, hop.v))) continue;
+          seams.push({ face: fi, u, v, hop });
+        }
+      }
+    }
+  }
+  for (let i = seams.length - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    const tmp = seams[i];
+    seams[i] = seams[j];
+    seams[j] = tmp;
+  }
+  let removal = arrows.reduce((m, a) => Math.min(m, a.removal), 0) - 1;
+  let id = arrows.reduce((m, a) => Math.max(m, a.id), 0) + 1;
+  for (const seam of seams) {
+    if (need <= 0) break;
+    const aKey = cellKey(seam.face, seam.u, seam.v);
+    const bKey = cellKey(seam.hop.face, seam.hop.u, seam.hop.v);
+    if (occ.has(aKey) || occ.has(bKey)) continue;
+    const nf = faces[seam.hop.face];
+    const extra = [];
+    let cu = seam.hop.u;
+    let cv = seam.hop.v;
+    const local = new Set([seam.hop.u + ',' + seam.hop.v]);
+    while (extra.length < 3) {
+      let pick = null;
+      for (let d = 0; d < 4; d++) {
+        const u = cu + DIRS[d].x;
+        const v = cv + DIRS[d].y;
+        if (u < 0 || v < 0 || u >= nf.gw || v >= nf.gh) continue;
+        const kk = u + ',' + v;
+        if (local.has(kk) || occ.has(cellKey(seam.hop.face, u, v))) continue;
+        pick = { u, v };
+        break;
+      }
+      if (!pick) break;
+      extra.push({ face: seam.hop.face, u: pick.u, v: pick.v });
+      local.add(pick.u + ',' + pick.v);
+      cu = pick.u;
+      cv = pick.v;
+    }
+    const face = faces[seam.face];
+    let nd = null;
+    for (let d = 0; d < 4; d++) {
+      const x = seam.u + DIRS[d].x;
+      const y = seam.v + DIRS[d].y;
+      if (x < 0 || y < 0 || x >= face.gw || y >= face.gh) nd = d;
+    }
+    if (nd == null) continue;
+    const tail = extra.reverse();
+    tail.push({ face: seam.hop.face, u: seam.hop.u, v: seam.hop.v });
+    for (const c of tail) occ.add(cellKey(c.face, c.u, c.v));
+    occ.add(aKey);
+    arrows.push({
+      id: id++,
+      face: seam.face,
+      cells: [{ u: seam.u, v: seam.v }],
+      tail,
+      dir: nd,
+      lane: [],
+      removal: removal--,
+      cross: true,
+      crossFrom: seam.hop.face,
+    });
+    need--;
+  }
+  puzzle.crossCount = arrows.filter((a) => a.cross).length;
+  puzzle.covered = occ.size;
+}
+
+function orderSolvable(arrows) {
+  const order = arrows.slice().sort((a, b) => a.removal - b.removal);
+  const alive = new Set(order.map((a) => a.id));
+  const body = new Map();
+  for (const a of order) {
+    for (const c of arrowCells(a)) body.set(cellKey(c.face, c.u, c.v), a.id);
+  }
+  for (const a of order) {
+    for (const c of a.lane) {
+      const id = body.get(cellKey(a.face, c.u, c.v));
+      if (id != null && alive.has(id) && id !== a.id) return false;
+    }
+    alive.delete(a.id);
+    for (const c of arrowCells(a)) body.delete(cellKey(c.face, c.u, c.v));
   }
   return true;
 }
@@ -525,7 +942,7 @@ export function greedyClear(puzzle, seed) {
   const alive = new Set(arrows.map((a) => a.id));
   const body = new Map();
   for (const a of arrows) {
-    for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+    for (const c of arrowCells(a)) body.set(cellKey(c.face, c.u, c.v), a.id);
   }
   let left = arrows.length;
   let guard = left + 2;
@@ -538,7 +955,7 @@ export function greedyClear(puzzle, seed) {
     if (!free.length) return { ok: false, left };
     const pick = free[(rng() * free.length) | 0];
     alive.delete(pick.id);
-    for (const c of pick.cells) body.delete(pick.face + ':' + c.u + ',' + c.v);
+    for (const c of arrowCells(pick)) body.delete(cellKey(c.face, c.u, c.v));
     left--;
   }
   return { ok: left === 0, left };
@@ -549,7 +966,7 @@ export function analyze(puzzle) {
   const alive = new Set(arrows.map((a) => a.id));
   const body = new Map();
   for (const a of arrows) {
-    for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+    for (const c of arrowCells(a)) body.set(cellKey(c.face, c.u, c.v), a.id);
   }
   let free0 = 0;
   for (const a of arrows) if (!laneBlockedBy(a, alive, body)) free0++;
@@ -569,9 +986,10 @@ export function analyze(puzzle) {
       steps++;
     }
     alive.delete(a.id);
-    for (const c of a.cells) body.delete(a.face + ':' + c.u + ',' + c.v);
+    for (const c of arrowCells(a)) body.delete(cellKey(c.face, c.u, c.v));
   }
-  const lengths = arrows.map((a) => a.cells.length);
+  const lengths = arrows.map((a) => arrowCells(a).length);
+  const crosses = arrows.filter((a) => a.cross).length;
   const avgLen = lengths.reduce((s, n) => s + n, 0) / lengths.length;
   const long = lengths.filter((n) => n >= 8).length / lengths.length;
   return {
@@ -583,6 +1001,7 @@ export function analyze(puzzle) {
     avgLen,
     long,
     maxLen: Math.max(...lengths),
+    cross: crosses / arrows.length,
     phase: puzzle.phase,
     shape: puzzle.shape,
     grid: puzzle.grid,
@@ -600,12 +1019,21 @@ function generateOnce(rng, params) {
     geom = extractFaces(voxelsOf(shape));
     g = gridFor(geom, params.target);
   }
-  if (params.difficulty === 'easy' && params.level <= 2) g = clamp(g, 8, 9);
+  if (params.difficulty === 'easy' && params.level <= 2) g = clamp(g, 9, 11);
   if (params.difficulty === 'medium') g = clamp(g + 1, 10, 14);
   if (params.difficulty === 'hard') g = clamp(g + 1, 13, 14);
   const built = buildFaces(shape, g, rng, params.blockChance);
   if (!built.arrows.length) return null;
-  if (!faceSolvable(built.arrows)) return null;
+  const puzzleDraft = {
+    faces: built.faces,
+    arrows: built.arrows,
+    covered: built.covered,
+    cellCount: built.cellCount,
+  };
+  addCrossEdges(puzzleDraft, rng, params.crossRate);
+  addSeamArrows(puzzleDraft, rng, params.crossRate);
+  fillGaps(puzzleDraft);
+  if (!orderSolvable(built.arrows)) return null;
   const puzzle = {
     difficulty: params.difficulty,
     level: params.level,
@@ -617,21 +1045,27 @@ function generateOnce(rng, params) {
     grid: g,
     faces: built.faces,
     arrows: built.arrows,
-    covered: built.covered,
+    covered: puzzleDraft.covered,
     cellCount: built.cellCount,
+    crossCount: puzzleDraft.crossCount,
     target: params.target,
   };
   puzzle.stats = analyze(puzzle);
   const err = Math.abs(puzzle.stats.arrows - params.target);
   const cover = puzzle.stats.coverage;
-  puzzle.score = cover * 80 - err * 0.35 + Math.min(puzzle.stats.avgLen, 12) + (puzzle.stats.free0 > 0 ? 4 : -20);
+  puzzle.score =
+    cover * 80 -
+    err * 0.35 +
+    Math.min(puzzle.stats.avgLen, 12) +
+    (puzzle.stats.free0 > 0 ? 4 : -20) -
+    Math.abs(puzzle.stats.cross - params.crossRate) * 40;
   if (cover < 0.85) puzzle.score -= 30;
   return puzzle;
 }
 
 export function generateLevel(difficulty, level) {
   const params = specFor(difficulty, level);
-  const seed = hashSeed(difficulty + ':' + level + ':facet-snakes-1');
+  const seed = hashSeed(difficulty + ':' + level + ':facet-snakes-3');
   params.seed = seed;
   let best = null;
   for (let a = 0; a < 6; a++) {

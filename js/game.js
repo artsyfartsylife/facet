@@ -1,4 +1,4 @@
-import { generateLevel, laneBlockedBy } from './generator.js';
+import { arrowCells, generateLevel, laneBlockedBy } from './generator.js';
 import { applyDrag, createSpin } from './rotate.js';
 import { Stage, buildSnakePoints, bodyLength } from './render.js';
 import { Sfx } from './audio.js';
@@ -21,7 +21,7 @@ export class Game {
     this.levels = { easy: 1, medium: 1, hard: 1 };
     this.soundOn = true;
     this.phase = 'play';
-    this.anim = null;
+    this.anims = [];
     this.puzzle = null;
     this.alive = null;
     this.body = null;
@@ -122,6 +122,15 @@ export class Game {
         game.stage.updateCamera();
         return game.stage.cellPixels();
       },
+      zoom: () => game.stage.zoom,
+      setZoom: (z) => {
+        game.stage.zoom = z;
+        game.stage.updateCamera();
+      },
+      yaw: () => game.spin.yaw,
+      crossCount: () => (game.puzzle ? game.puzzle.arrows.filter((a) => a.cross).length : 0),
+      focusCross: () => game.focusCross(),
+      pairPoints: () => game.pairPoints(),
     };
   }
 
@@ -137,7 +146,7 @@ export class Game {
       phase: this.puzzle ? this.puzzle.phase : null,
       shape: this.puzzle ? this.puzzle.shape : null,
       dead: this.phase === 'dead',
-      busy: !!this.anim,
+      busy: this.anims.length > 0,
       bumps: this.bumps,
       fires: this.fires,
       grid: this.puzzle ? this.puzzle.grid : 0,
@@ -148,7 +157,7 @@ export class Game {
     this.body = new Map();
     for (const a of this.puzzle.arrows) {
       if (a.gone) continue;
-      for (const c of a.cells) this.body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+      for (const c of arrowCells(a)) this.body.set(c.face + ':' + c.u + ',' + c.v, a.id);
     }
   }
 
@@ -157,6 +166,8 @@ export class Game {
   }
 
   loadLevel() {
+    this.yawVel = 0;
+    this.pitchVel = 0;
     const level = this.levels[this.difficulty];
     const puzzle = generateLevel(this.difficulty, level);
     for (const a of puzzle.arrows) a.gone = false;
@@ -167,7 +178,7 @@ export class Game {
     this.lives = puzzle.lives;
     this.maxLives = puzzle.lives;
     this.phase = 'play';
-    this.anim = null;
+    this.anims = [];
     this.hintId = -1;
     this.stage.clearOrient();
     this.stage.load(puzzle);
@@ -264,8 +275,21 @@ export class Game {
 
   onDown(e) {
     if (e.target.closest && e.target.closest('button, #tray')) return;
-    this.canvas.setPointerCapture?.(e.pointerId);
-    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: 0 });
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch (err) {
+      /* Pointer is already gone, or this event was synthesized. */
+    }
+    this.pointers.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+      lx: e.clientX,
+      ly: e.clientY,
+      cx: e.clientX,
+      cy: e.clientY,
+      down: performance.now(),
+      moved: 0,
+    });
     this.yawVel = 0;
     this.pitchVel = 0;
     this.sfx.unlock();
@@ -276,10 +300,21 @@ export class Game {
     if (this.pointers.size >= 2) {
       this.pending = null;
       this.pinch = this.pinchInfo();
+      const first = [...this.pointers.values()][0];
+      const fresh = this.lastTap && this.lastTap.t >= first.down - 40 && performance.now() - this.lastTap.t < 140;
+      if (fresh && first.moved < 8) this.undoTap(this.lastTap);
       return;
     }
-    if (this.phase === 'dead' || this.anim) return;
-    this.pending = { x: e.clientX, y: e.clientY };
+    if (this.phase === 'dead') {
+      this.retryPointer = e.pointerId;
+      return;
+    }
+    const arrow = this.stage.pick(e.clientX, e.clientY, this.puzzle.arrows);
+    if (arrow) {
+      const wasFree = this.isFree(arrow);
+      this.fire(arrow);
+      this.lastTap = { arrow, t: performance.now(), wasFree, lives: this.lives };
+    }
   }
 
   onMove(e) {
@@ -290,6 +325,8 @@ export class Game {
     p.moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
     p.lx = e.clientX;
     p.ly = e.clientY;
+    p.cx = e.clientX;
+    p.cy = e.clientY;
     if (this.pointers.size >= 2 && this.pinch) {
       const info = this.pinchInfo();
       if (info && this.pinch.dist > 10) {
@@ -315,15 +352,12 @@ export class Game {
     if (this.pointers.size < 2) this.pinch = null;
     if (!p) return;
     if (this.phase === 'dead') {
-      if (p.moved < 8 && this.pointers.size === 0) {
+      if (this.retryPointer === e.pointerId && p.moved < 8 && this.pointers.size === 0) {
+        this.retryPointer = null;
         this.toast('Try again');
         this.restart();
       }
       return;
-    }
-    if (p.moved < 8 && this.pending && !this.anim && this.pointers.size === 0) {
-      const arrow = this.stage.pick(p.x, p.y, this.puzzle.arrows);
-      if (arrow) this.fire(arrow);
     }
     this.pending = null;
   }
@@ -332,9 +366,9 @@ export class Game {
     const pts = [...this.pointers.values()];
     if (pts.length < 2) return null;
     return {
-      dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
-      mx: (pts[0].x + pts[1].x) / 2,
-      my: (pts[0].y + pts[1].y) / 2,
+      dist: Math.hypot(pts[0].cx - pts[1].cx, pts[0].cy - pts[1].cy),
+      mx: (pts[0].cx + pts[1].cx) / 2,
+      my: (pts[0].cy + pts[1].cy) / 2,
     };
   }
 
@@ -345,104 +379,138 @@ export class Game {
   }
 
   fire(arrow) {
-    if (!arrow || arrow.gone || this.anim || this.phase !== 'play') return;
-    const face = this.puzzle.faces[arrow.face];
+    if (!arrow || arrow.gone || arrow.visual || this.phase !== 'play') return false;
+    const faces = this.puzzle.faces;
+    const face = faces[arrow.face];
     const cell = face.su / face.gw;
-    if (this.isFree(arrow)) {
+    const free = this.isFree(arrow);
+    if (free) {
       this.fires++;
       this.sfx.slide();
-      const travel = bodyLength(face, arrow) + (arrow.lane.length + 2.2) * cell;
-      this.anim = {
+      const travel = bodyLength(faces, arrow) + (arrow.lane.length + 2.2) * cell;
+      this.removeArrow(arrow);
+      arrow.visual = 'fly';
+      this.anims.push({
         type: 'fly',
         arrow,
-        face,
         t: 0,
-        dur: this.fast ? 0.05 : Math.min(1.25, 0.38 + arrow.cells.length * 0.045),
+        dur: this.fast ? 0.04 : Math.min(0.18, 0.12 + arrow.cells.length * 0.004),
         travel,
-      };
-      this.stage.redraw(arrow.id, this.hintId);
-    } else {
-      this.bumps++;
-      this.sfx.bump();
-      let steps = arrow.lane.length;
-      for (let i = 0; i < arrow.lane.length; i++) {
-        const c = arrow.lane[i];
-        const id = this.body.get(arrow.face + ':' + c.u + ',' + c.v);
-        if (id != null && this.alive.has(id)) {
-          steps = i;
-          break;
-        }
-      }
-      const travel = (steps === 0 ? 0.42 : steps + 0.25) * cell;
-      let lost = false;
-      if (this.maxLives != null) {
-        this.lives = Math.max(0, this.lives - 1);
-        lost = this.lives === 0;
-        this.updateHud();
-        const wraps = this.hud.hearts.querySelectorAll('.heart-wrap');
-        if (wraps[this.lives]) wraps[this.lives].classList.add('pop');
-      }
-      this.anim = {
-        type: 'bump',
-        arrow,
-        face,
-        t: 0,
-        dur: this.fast ? 0.06 : 0.42,
-        travel,
-        lost,
-      };
-      this.stage.redraw(arrow.id, -1);
+        slot: this.anims.length,
+      });
+      this.stage.redraw(-1, this.hintId);
+      if (this.left === 0) this.pendingWin = true;
+      return true;
     }
+    this.bumps++;
+    this.sfx.bump();
+    let steps = arrow.lane.length;
+    for (let i = 0; i < arrow.lane.length; i++) {
+      const c = arrow.lane[i];
+      const id = this.body.get(arrow.face + ':' + c.u + ',' + c.v);
+      if (id != null && this.alive.has(id)) {
+        steps = i;
+        break;
+      }
+    }
+    const travel = (steps === 0 ? 0.28 : Math.min(steps, 2) + 0.15) * cell;
+    let lost = false;
+    if (this.maxLives != null) {
+      this.lives = Math.max(0, this.lives - 1);
+      lost = this.lives === 0;
+      this.updateHud();
+      const wraps = this.hud.hearts.querySelectorAll('.heart-wrap');
+      if (wraps[this.lives]) wraps[this.lives].classList.add('pop');
+    }
+    arrow.visual = 'bump';
+    this.anims.push({
+      type: 'bump',
+      arrow,
+      t: 0,
+      dur: this.fast ? 0.04 : 0.14,
+      travel,
+      lost,
+      slot: this.anims.length,
+    });
+    this.stage.redraw(-1, -1);
+    if (lost) {
+      this.phase = 'dead';
+      this.toast('Tap to retry');
+    }
+    return false;
+  }
+
+  undoTap(rec) {
+    if (!rec || rec.undone) return;
+    rec.undone = true;
+    const arrow = rec.arrow;
+    this.anims = this.anims.filter((a) => a.arrow !== arrow);
+    arrow.visual = null;
+    if (rec.wasFree) {
+      arrow.gone = false;
+      this.alive.add(arrow.id);
+      for (const c of arrowCells(arrow)) this.body.set(c.face + ':' + c.u + ',' + c.v, arrow.id);
+      this.left++;
+      this.fires = Math.max(0, this.fires - 1);
+      this.pendingWin = false;
+    } else if (this.maxLives != null && this.lives < this.maxLives) {
+      this.lives++;
+      this.bumps = Math.max(0, this.bumps - 1);
+      if (this.phase === 'dead') this.phase = 'play';
+    }
+    this.updateHud();
+    this.stage.redraw(-1, this.hintId);
+    this.lastTap = null;
   }
 
   stepAnim(dt) {
-    const a = this.anim;
-    if (!a) return;
-    a.t += dt;
-    const k = Math.min(1, a.t / a.dur);
-    if (a.type === 'fly') {
-      const e = k * k * (3 - 2 * k);
-      const pts = buildSnakePoints(a.face, a.arrow, e * a.travel, a.arrow.cells.length * 2);
-      this.stage.showRibbon(pts, '#2f6bff');
-      if (k >= 1) {
-        this.removeArrow(a.arrow);
-        this.stage.hideRibbon();
-        this.anim = null;
-        if (this.left === 0) this.win();
-        else this.stage.redraw(-1, this.hintId);
+    if (!this.anims.length) {
+      this.stage.hideRibbons();
+      return;
+    }
+    const faces = this.puzzle.faces;
+    let still = false;
+    this.anims.forEach((a, i) => {
+      a.t += dt;
+      const k = Math.min(1, a.t / a.dur);
+      const samples = Math.max(4, (a.arrow.tail ? a.arrow.tail.length : 0) + a.arrow.cells.length);
+      if (a.type === 'fly') {
+        const pts = buildSnakePoints(faces, a.arrow, k * a.travel, samples);
+        this.stage.showRibbon(i, pts, '#2f6bff');
+      } else {
+        let shift;
+        if (k < 0.42) shift = (k / 0.42) * a.travel;
+        else if (k < 0.58) shift = a.travel;
+        else shift = a.travel * (1 - (k - 0.58) / 0.42);
+        const pts = buildSnakePoints(faces, a.arrow, shift, samples);
+        this.stage.showRibbon(i, pts, '#e23d3d');
       }
+      if (k >= 1) {
+        a.done = true;
+        a.arrow.visual = null;
+        this.stage.hideRibbon(i);
+      } else still = true;
+    });
+    for (let i = this.anims.length; i < this.stage.ribbons.length; i++) this.stage.hideRibbon(i);
+    if (!still) {
+      const finished = this.anims;
+      this.anims = [];
+      this.stage.hideRibbons();
+      this.stage.redraw(-1, this.hintId);
+      if (this.pendingWin && this.left === 0 && this.phase === 'play') {
+        this.pendingWin = false;
+        this.win();
+      }
+      void finished;
     } else {
-      let shift;
-      if (k < 0.45) shift = (k / 0.45) * a.travel;
-      else if (k < 0.62) shift = a.travel;
-      else shift = a.travel * (1 - (k - 0.62) / 0.38);
-      const pts = buildSnakePoints(a.face, a.arrow, shift, Math.max(4, a.arrow.cells.length));
-      if (k > 0.45 && k < 0.7) {
-        const mag = Math.sin(k * 80) * a.face.su * 0.012;
-        const n = a.face.u;
-        for (const p of pts) {
-          p.x += n[0] * mag;
-          p.y += n[1] * mag;
-          p.z += n[2] * mag;
-        }
-      }
-      this.stage.showRibbon(pts, '#e23d3d');
-      if (k >= 1) {
-        this.stage.hideRibbon();
-        this.anim = null;
-        this.stage.redraw(-1, this.hintId);
-        if (a.lost) {
-          this.phase = 'dead';
-          this.toast('Tap to retry');
-        }
-      }
+      this.anims = this.anims.filter((a) => !a.done);
     }
   }
 
   removeArrow(arrow) {
     arrow.gone = true;
     this.alive.delete(arrow.id);
-    for (const c of arrow.cells) this.body.delete(arrow.face + ':' + c.u + ',' + c.v);
+    for (const c of arrowCells(arrow)) this.body.delete(c.face + ':' + c.u + ',' + c.v);
     this.left--;
     this.updateHud();
     if (this.hintId === arrow.id) this.hintId = -1;
@@ -458,9 +526,10 @@ export class Game {
   }
 
   restart() {
-    this.anim = null;
+    this.anims = [];
+    this.pendingWin = false;
     this.phase = 'play';
-    this.stage.hideRibbon();
+    this.stage.hideRibbons();
     this.loadLevel();
   }
 
@@ -471,13 +540,13 @@ export class Game {
       if (a.gone) continue;
       if (this.isFree(a)) {
         this.hintId = a.id;
-        this.stage.redraw(this.anim ? this.anim.arrow.id : -1, a.id);
+        this.stage.redraw(-1, a.id);
         this.sfx.click();
         clearTimeout(this.hintTimer);
         this.hintTimer = setTimeout(() => {
           this.hintId = -1;
-          if (!this.anim) this.stage.redraw(-1, -1);
-        }, 1600);
+          this.stage.redraw(-1, -1);
+        }, 1200);
         return;
       }
     }
@@ -490,13 +559,12 @@ export class Game {
       this.pitchVel *= 0.9;
     }
     this.stepAnim(dt);
-    if (!this.anim) this.stage.hideRibbon();
     this.stage.applySpin(this.spin);
     this.stage.tick(dt);
   }
 
   scriptedStep() {
-    if (!this.puzzle || this.anim || this.phase !== 'play') return false;
+    if (!this.puzzle || this.phase !== 'play') return false;
     const order = this.puzzle.arrows.slice().sort((a, b) => a.removal - b.removal);
     for (const a of order) {
       if (a.gone) continue;
@@ -507,18 +575,61 @@ export class Game {
     return false;
   }
 
+  focusCross() {
+    const arrow = this.puzzle.arrows.find((a) => a.cross && ((a.tail && a.tail.length) || a.crossFrom != null));
+    if (!arrow) return false;
+    const other = arrow.tail && arrow.tail.length ? arrow.tail[0].face : arrow.crossFrom;
+    const n1 = this.puzzle.faces[arrow.face].n;
+    const n2 = this.puzzle.faces[other].n;
+    this.stage.lookToward(n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]);
+    this.stage.updateCamera();
+    return true;
+  }
+
+  pairPoints() {
+    const groups = new Map();
+    for (const a of this.puzzle.arrows) {
+      if (a.gone || a.visual || !this.isFree(a)) continue;
+      if (!groups.has(a.face)) groups.set(a.face, []);
+      groups.get(a.face).push(a);
+    }
+    for (const [faceId, list] of groups) {
+      if (list.length < 2) continue;
+      this.stage.orientFace(this.puzzle.faces[faceId]);
+      this.stage.updateCamera();
+      const pts = [];
+      for (const a of list) {
+        const mid = a.cells[(a.cells.length / 2) | 0];
+        const midFace = mid.face != null ? mid.face : a.face;
+        if (midFace !== faceId) continue;
+        const pt = this.stage.projectCell(this.puzzle.faces[faceId], mid.u, mid.v);
+        const hit = this.stage.pick(pt.x, pt.y, this.puzzle.arrows);
+        if (hit && hit.id === a.id) pts.push({ x: pt.x, y: pt.y, id: a.id });
+        if (pts.length === 2) return pts;
+      }
+    }
+    return null;
+  }
+
   prepareTap(kind) {
-    if (!this.puzzle || this.anim || this.phase !== 'play') return null;
+    if (!this.puzzle || this.phase !== 'play') return null;
+    this.yawVel = 0;
+    this.pitchVel = 0;
     const wantFree = kind !== 'blocked';
     const list = this.puzzle.arrows.filter((a) => !a.gone && this.isFree(a) === wantFree);
     for (const a of list) {
-      const face = this.puzzle.faces[a.face];
-      this.stage.orientFace(face);
-      this.stage.updateCamera();
-      const mid = a.cells[(a.cells.length / 2) | 0];
-      const pt = this.stage.projectCell(face, mid.u, mid.v);
-      const hit = this.stage.pick(pt.x, pt.y, this.puzzle.arrows);
-      if (hit && hit.id === a.id) return { x: pt.x, y: pt.y, id: a.id };
+      const cells = [];
+      if (a.tail) for (const c of a.tail) cells.push(c);
+      for (const c of a.cells) cells.push({ face: c.face != null ? c.face : a.face, u: c.u, v: c.v });
+      const probes = [cells[(cells.length / 2) | 0], cells[0], cells[cells.length - 1]].filter(Boolean);
+      for (const mid of probes) {
+        const face = this.puzzle.faces[mid.face];
+        this.stage.orientFace(face);
+        this.stage.updateCamera();
+        const pt = this.stage.projectCell(face, mid.u, mid.v);
+        const hit = this.stage.pick(pt.x, pt.y, this.puzzle.arrows);
+        if (hit && hit.id === a.id) return { x: pt.x, y: pt.y, id: a.id };
+      }
     }
     return null;
   }

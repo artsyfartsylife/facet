@@ -26,20 +26,55 @@ function cellToWorld(face, u, v, lift, out) {
   return out;
 }
 
-function drawArrow(ctx, arrow, gw, gh, w, h) {
+function cellsOnFace(arrow, faceId) {
+  const run = [];
+  if (arrow.tail) {
+    for (const c of arrow.tail) if (c.face === faceId) run.push(c);
+  }
+  for (const c of arrow.cells) {
+    const f = c.face != null ? c.face : arrow.face;
+    if (f === faceId) run.push(c);
+  }
+  return run;
+}
+
+function drawArrow(ctx, arrow, faceId, gw, gh, w, h) {
+  const cells = cellsOnFace(arrow, faceId);
+  if (cells.length === 0) return null;
   const sx = w / gw;
   const sy = h / gh;
   const pt = (c) => ({ x: (c.u + 0.5) * sx, y: h - (c.v + 0.5) * sy });
-  const d = DIRS[arrow.dir];
+  const edge = (c) => {
+    let x = c.u;
+    let y = c.v;
+    if (c.u === 0) x = -0.45;
+    else if (c.u === gw - 1) x = gw - 0.55;
+    if (c.v === 0) y = -0.45;
+    else if (c.v === gh - 1) y = gh - 0.55;
+    if (x === c.u && y === c.v) return null;
+    return { x: (x + 0.5) * sx, y: h - (y + 0.5) * sy };
+  };
   ctx.beginPath();
-  const p0 = pt(arrow.cells[0]);
-  ctx.moveTo(p0.x, p0.y);
-  for (let i = 1; i < arrow.cells.length; i++) {
-    const p = pt(arrow.cells[i]);
+  const otherFace = (arrow.tail && arrow.tail.some((c) => c.face !== faceId))
+    || arrow.cells.some((c) => (c.face != null ? c.face : arrow.face) !== faceId);
+  const firstEdge = edge(cells[0]);
+  if (firstEdge && otherFace) ctx.moveTo(firstEdge.x, firstEdge.y);
+  else {
+    const p0 = pt(cells[0]);
+    ctx.moveTo(p0.x, p0.y);
+  }
+  for (const c of cells) {
+    const p = pt(c);
     ctx.lineTo(p.x, p.y);
   }
+  const last = cells[cells.length - 1];
+  const headIsHere = arrow.face === faceId && last.u === arrow.cells[arrow.cells.length - 1].u && last.v === arrow.cells[arrow.cells.length - 1].v;
+  if (!headIsHere) {
+    const tip = edge(last);
+    if (tip) ctx.lineTo(tip.x, tip.y);
+  }
   const head = pt(arrow.cells[arrow.cells.length - 1]);
-  return { head, d, sx, sy };
+  return headIsHere ? { head, d: DIRS[arrow.dir], sx, sy } : { head: null, d: DIRS[arrow.dir], sx, sy };
 }
 
 function paintFace(canvas, face, arrows, skipId, hintId) {
@@ -51,22 +86,24 @@ function paintFace(canvas, face, arrows, skipId, hintId) {
   ctx.lineCap = 'round';
   const list = [];
   for (const a of arrows) {
-    if (a.face !== face.id || a.id === skipId || a.gone) continue;
+    if (a.id === skipId || a.gone || a.visual) continue;
+    if (!cellsOnFace(a, face.id).length) continue;
     list.push(a);
   }
   for (const a of list) {
-    drawArrow(ctx, a, face.gw, face.gh, w, h);
+    drawArrow(ctx, a, face.id, face.gw, face.gh, w, h);
     ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-    ctx.lineWidth = (w / face.gw) * 0.8;
+    ctx.lineWidth = (w / face.gw) * 0.22;
     ctx.stroke();
   }
   for (const a of list) {
-    const info = drawArrow(ctx, a, face.gw, face.gh, w, h);
+    const info = drawArrow(ctx, a, face.id, face.gw, face.gh, w, h);
     ctx.strokeStyle = a.id === hintId ? '#2f6bff' : '#161616';
-    ctx.lineWidth = (w / face.gw) * 0.58;
+    ctx.lineWidth = (w / face.gw) * 0.13;
     ctx.stroke();
-    const len = info.sx * 0.62;
-    const wid = info.sx * 0.42;
+    if (!info || !info.head) continue;
+    const len = info.sx * 0.28;
+    const wid = info.sx * 0.16;
     const hx = info.d.x;
     const hy = -info.d.y;
     const px = -hy;
@@ -108,26 +145,8 @@ export class Stage {
     this.override = null;
     this.spin = null;
 
-    const maxV = 80 * 2;
-    this.ribbonGeo = new THREE.BufferGeometry();
-    this.ribbonPos = new Float32Array(maxV * 3);
-    this.ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this.ribbonPos, 3));
-    this.ribbonGeo.setDrawRange(0, 0);
-    this.ribbon = new THREE.Mesh(
-      this.ribbonGeo,
-      new THREE.MeshBasicMaterial({ color: 0x2f6bff, side: THREE.DoubleSide, depthWrite: false })
-    );
-    this.ribbon.frustumCulled = false;
-    this.ribbon.renderOrder = 3;
-    this.pivot.add(this.ribbon);
-    this.halo = new THREE.Mesh(
-      this.ribbonGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false })
-    );
-    this.halo.frustumCulled = false;
-    this.halo.renderOrder = 2;
-    this.halo.visible = false;
-    this.ribbon.visible = false;
+    this.ribbons = [];
+    this.skip = new Set();
     this.resize();
   }
 
@@ -246,7 +265,7 @@ export class Stage {
     const dist30 = (cell * h) / (30 * 2 * tanV);
     const radius = this.radius() * 1.08;
     const distFit = Math.max(radius / tanV, radius / tanH);
-    return Math.min(distFit, dist30) * 0.84;
+    return Math.min(distFit, dist30) * 0.9;
   }
 
   applySpin(spin) {
@@ -268,6 +287,15 @@ export class Stage {
 
   clearOrient() {
     this.override = null;
+  }
+
+  lookToward(x, y, z) {
+    const n = new THREE.Vector3(x, y, z);
+    if (n.lengthSq() < 1e-6) return;
+    n.normalize();
+    this.override = new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, 1));
+    this.pivot.quaternion.copy(this.override);
+    this.pivot.updateMatrixWorld(true);
   }
 
   updateCamera() {
@@ -336,21 +364,23 @@ export class Stage {
     const cu = hit.uv.x * face.gw - 0.5;
     const cv = hit.uv.y * face.gh - 0.5;
     let best = null;
-    let bestD = 0.85;
+    let bestD = 0.32;
     for (const a of arrows) {
-      if (a.face !== faceId || a.gone) continue;
-      for (let i = 0; i < a.cells.length - 1; i++) {
-        const ax = a.cells[i].u;
-        const ay = a.cells[i].v;
-        const bx = a.cells[i + 1].u;
-        const by = a.cells[i + 1].v;
-        const d = segDist(cu, cv, ax, ay, bx, by);
+      if (a.gone) continue;
+      const cells = [];
+      if (a.tail) for (const c of a.tail) if (c.face === faceId) cells.push(c);
+      for (const c of a.cells) {
+        if ((c.face != null ? c.face : a.face) === faceId) cells.push(c);
+      }
+      if (cells.length < 1) continue;
+      for (let i = 0; i < cells.length - 1; i++) {
+        const d = segDist(cu, cv, cells[i].u, cells[i].v, cells[i + 1].u, cells[i + 1].v);
         if (d < bestD) {
           bestD = d;
           best = a;
         }
       }
-      const h = a.cells[a.cells.length - 1];
+      const h = cells[cells.length - 1];
       const dd = Math.hypot(cu - h.u, cv - h.v);
       if (dd < bestD) {
         bestD = dd;
@@ -367,17 +397,36 @@ export class Stage {
     return Math.hypot(p.x - q.x, p.y - q.y);
   }
 
-  showRibbon(points, color) {
+  makeRibbon() {
+    const maxV = 96 * 2;
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(maxV * 3);
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setDrawRange(0, 0);
+    const mesh = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({ color: 0x2f6bff, side: THREE.DoubleSide, depthWrite: false })
+    );
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    mesh.visible = false;
+    mesh.userData.pos = pos;
+    this.pivot.add(mesh);
+    this.ribbons.push(mesh);
+    return mesh;
+  }
+
+  showRibbon(slot, points, color) {
+    while (this.ribbons.length <= slot) this.makeRibbon();
+    const mesh = this.ribbons[slot];
     if (!points || points.length < 2) {
-      this.ribbon.visible = false;
-      this.halo.visible = false;
+      mesh.visible = false;
       return;
     }
     const nrm = new THREE.Vector3(points.normal[0], points.normal[1], points.normal[2]);
-    const hw = points.half * 0.58;
-    const hw2 = points.half * 0.8;
-    const count = Math.min(points.length, 80);
-    const pos = this.ribbonPos;
+    const hw = points.half * 0.13;
+    const count = Math.min(points.length, 96);
+    const pos = mesh.userData.pos;
     // Colored ribbon uses the first half of the buffer? We only have one geo shared.
     // Draw the colored strip; halo is skipped to avoid fighting the same buffer.
     for (let i = 0; i < count; i++) {
@@ -396,23 +445,26 @@ export class Stage {
       pos[i * 6 + 4] = p.y + _b.y * hw;
       pos[i * 6 + 5] = p.z + _b.z * hw;
     }
-    this.ribbonGeo.attributes.position.needsUpdate = true;
-    this.ribbonGeo.setDrawRange(0, count * 2);
-    this.ribbonGeo.computeBoundingSphere();
-    const index = [];
+    mesh.geometry.attributes.position.needsUpdate = true;
+    mesh.geometry.setDrawRange(0, count * 2);
+    const index = mesh.userData.index || (mesh.userData.index = []);
+    index.length = 0;
     for (let i = 0; i < count - 1; i++) {
       const o = i * 2;
       index.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
     }
-    this.ribbonGeo.setIndex(index);
-    this.ribbon.material.color.set(color);
-    this.ribbon.visible = true;
-    this.halo.visible = false;
-    void hw2;
+    mesh.geometry.setIndex(index);
+    mesh.geometry.computeBoundingSphere();
+    mesh.material.color.set(color);
+    mesh.visible = true;
   }
 
-  hideRibbon() {
-    this.ribbon.visible = false;
+  hideRibbon(slot) {
+    if (this.ribbons[slot]) this.ribbons[slot].visible = false;
+  }
+
+  hideRibbons() {
+    for (const mesh of this.ribbons) mesh.visible = false;
   }
 
   tick(dt) {
@@ -445,21 +497,29 @@ function segDist(px, py, ax, ay, bx, by) {
   return Math.hypot(dx, dy);
 }
 
-export function buildSnakePoints(face, arrow, shift, samples) {
+function pathCells(arrow) {
+  const out = [];
+  if (arrow.tail) for (const c of arrow.tail) out.push(c);
+  for (const c of arrow.cells) out.push({ face: c.face != null ? c.face : arrow.face, u: c.u, v: c.v });
+  return out;
+}
+
+export function buildSnakePoints(faces, arrow, shift, samples) {
+  const face = faces[arrow.face];
   const pts = [];
-  for (const c of arrow.cells) {
-    const p = { x: 0, y: 0, z: 0 };
-    cellToWorld(face, c.u, c.v, 0.03, _c);
+  const seq = pathCells(arrow);
+  for (const c of seq) {
+    cellToWorld(faces[c.face], c.u, c.v, 0.03, _c);
     pts.push({ x: _c.x, y: _c.y, z: _c.z });
-    void p;
   }
   const d = DIRS[arrow.dir];
   const head = arrow.cells[arrow.cells.length - 1];
-  const extra = arrow.lane.length + arrow.cells.length + 4;
+  const extra = arrow.lane.length + seq.length + 4;
+  const bodyCount = seq.length;
   for (let i = 1; i <= extra; i++) {
     const u = head.u + d.x * i;
     const v = head.v + d.y * i;
-    const lift = 0.03 + Math.max(0, i - arrow.lane.length) * (face.su / face.gw) * 0.15;
+    const lift = 0.03 + Math.max(0, i - arrow.lane.length) * (face.su / face.gw) * 0.12;
     cellToWorld(face, u, v, lift, _c);
     pts.push({ x: _c.x, y: _c.y, z: _c.z });
   }
@@ -467,7 +527,7 @@ export function buildSnakePoints(face, arrow, shift, samples) {
   for (let i = 1; i < pts.length; i++) {
     cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
   }
-  const bodyLen = cum[arrow.cells.length - 1] || face.su / face.gw;
+  const bodyLen = cum[bodyCount - 1] || face.su / face.gw;
   const start = Math.max(0, Math.min(cum[cum.length - 1] - bodyLen, shift));
   const out = [];
   const n = Math.max(2, samples);
@@ -497,12 +557,16 @@ function pointAlong(pts, cum, dist) {
   };
 }
 
-export function bodyLength(face, arrow) {
+export function bodyLength(faces, arrow) {
+  const seq = [];
+  if (arrow.tail) for (const c of arrow.tail) seq.push(c);
+  for (const c of arrow.cells) seq.push({ face: c.face != null ? c.face : arrow.face, u: c.u, v: c.v });
   let n = 0;
-  for (let i = 1; i < arrow.cells.length; i++) {
-    cellToWorld(face, arrow.cells[i - 1].u, arrow.cells[i - 1].v, 0, _a);
-    cellToWorld(face, arrow.cells[i].u, arrow.cells[i].v, 0, _b);
+  for (let i = 1; i < seq.length; i++) {
+    cellToWorld(faces[seq[i - 1].face], seq[i - 1].u, seq[i - 1].v, 0, _a);
+    cellToWorld(faces[seq[i].face], seq[i].u, seq[i].v, 0, _b);
     n += _a.distanceTo(_b);
   }
+  const face = faces[arrow.face];
   return Math.max(n, face.su / face.gw);
 }
