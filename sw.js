@@ -1,4 +1,4 @@
-const CACHE = 'facet-v5';
+const CACHE = 'facet-v7';
 
 const ASSETS = [
   './',
@@ -9,10 +9,8 @@ const ASSETS = [
   './js/game.js',
   './js/render.js',
   './js/generator.js',
-  './js/shapes.js',
-  './js/constants.js',
+  './js/rotate.js',
   './js/rng.js',
-  './js/palettes.js',
   './js/audio.js',
   './vendor/three.module.min.js',
   './vendor/LICENSE',
@@ -30,9 +28,10 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 

@@ -1,830 +1,645 @@
-// Casual solvable generator.
+// Snake-arrow mazes on the faces of a white polycube.
 //
-// Every puzzle is built by peeling: a cube only earns its true exit arrow
-// once that ray is already clear, so the recorded order always solves.
-// Removing cubes only opens rays, so any other clear arrow (a decoy that
-// happens to be free, or a true arrow taken early) leaves a still-solvable
-// board. Difficulty is a 5-level wave — relax, build, harder, peak, reset —
-// with the baseline creeping up. We keep a wide pool of obvious exits so the
-// player is never funneled down a single path. Decoys are blocked along that
-// solution, so they bump if you tap them, and they stay a minority on Easy.
+// An arrow can leave when every cell straight ahead of its head, out to the
+// face edge, is free of other arrows. Placement is the reverse of that order:
+// the last arrow to leave is drawn first. Each newer arrow (it leaves sooner)
+// must keep its own lane clear of arrows already on the board, so the recorded
+// order always works. Its body may sit in an older lane; that is the block,
+// and it clears when this arrow leaves first. Arrows only ever leave, so any
+// currently free arrow can be taken and the rest stays solvable.
 
 import { hashSeed, mulberry32 } from './rng.js';
-import { DIR_NAMES, DIR_VEC, VIEW, idx, perpDirs } from './constants.js';
-import { makeShape } from './shapes.js';
 
 const PHASES = ['relax', 'build', 'harder', 'peak', 'reset'];
+
+const DIRS = [
+  { x: 1, y: 0 },
+  { x: -1, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: -1 },
+];
+
+const FACE_DEFS = [
+  { n: [1, 0, 0], u: [0, 1, 0], v: [0, 0, 1] },
+  { n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
+  { n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+  { n: [0, -1, 0], u: [0, 0, 1], v: [1, 0, 0] },
+  { n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+  { n: [0, 0, -1], u: [0, 1, 0], v: [1, 0, 0] },
+];
+
+const SHAPES = {
+  cube: [[0, 0, 0]],
+  slab: [[0, 0, 0], [1, 0, 0]],
+  corner: [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+  L: [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0]],
+  stair: [[0, 0, 0], [1, 0, 0], [1, 1, 0]],
+  notch: [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
+    [0, 0, 1], [1, 0, 1], [0, 1, 1],
+  ],
+};
+
+export const VOXEL = 1.72;
 
 function clamp(v, a, b) {
   return Math.max(a, Math.min(b, v));
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
 export function waveFor(level) {
   const phaseIndex = (level - 1) % 5;
   const cycle = Math.floor((level - 1) / 5);
-  const creep = clamp(cycle / 10, 0, 1);
+  const creep = clamp(cycle / 12, 0, 1);
   return { phaseIndex, phase: PHASES[phaseIndex], cycle, creep };
 }
 
 export function specFor(difficulty, level) {
   const wave = waveFor(level);
-  const { phaseIndex, creep } = wave;
-  const t = clamp((level - 1) / 28, 0, 1);
-  let base = lerp(80, 200, t);
-  if (level > 29) base = lerp(200, 214, clamp((level - 29) / 24, 0, 1));
-  const waveMul = [0.92, 1, 1.06, 1.12, 0.9][phaseIndex];
-  const diffMul = difficulty === 'easy' ? 0.94 : difficulty === 'medium' ? 1.06 : 1.16;
-  const target = clamp(Math.round(base * waveMul * diffMul), 60, 220);
-
-  // Open-move bands sit inside the casual ranges and dip toward the peak.
-  const bands = {
-    easy: {
-      target: [14, 12, 11, 9, 13],
-      min: [12, 10, 9, 8, 11],
-      max: [15, 14, 13, 11, 15],
-    },
-    medium: {
-      target: [10, 8, 7, 6, 9],
-      min: [8, 7, 6, 6, 7],
-      max: [10, 10, 9, 8, 10],
-    },
-    hard: {
-      target: [7, 6, 5, 4, 6],
-      min: [5, 5, 4, 4, 5],
-      max: [7, 7, 6, 6, 7],
-    },
+  const bases = {
+    easy: [48, 58, 66, 76, 50],
+    medium: [86, 100, 112, 124, 92],
+    hard: [126, 142, 156, 170, 132],
   }[difficulty];
-  const shift = creep >= 0.75 ? 1 : 0;
-  const floor = difficulty === 'easy' ? 8 : difficulty === 'medium' ? 6 : 4;
-  const openTarget = Math.max(floor, bands.target[phaseIndex] - shift);
-  const openMin = Math.max(floor - (difficulty === 'hard' ? 1 : 0), bands.min[phaseIndex] - shift);
-  const openMax = bands.max[phaseIndex];
-
-  const decoyBase = {
-    easy: [0.14, 0.2, 0.28, 0.36, 0.16],
-    medium: [0.34, 0.42, 0.5, 0.58, 0.36],
-    hard: [0.52, 0.62, 0.72, 0.8, 0.55],
-  }[difficulty][phaseIndex];
-  const decoyRate = clamp(decoyBase + creep * 0.04, 0.08, 0.85);
-
+  const caps = { easy: [40, 80], medium: [80, 130], hard: [120, 180] }[difficulty];
+  const creepAdd = wave.creep * (difficulty === 'easy' ? 10 : 14);
+  const target = clamp(Math.round(bases[wave.phaseIndex] + creepAdd), caps[0], caps[1]);
+  const blockChance = {
+    easy: [0.16, 0.26, 0.36, 0.46, 0.18],
+    medium: [0.26, 0.36, 0.46, 0.56, 0.28],
+    hard: [0.34, 0.44, 0.54, 0.62, 0.36],
+  }[difficulty][wave.phaseIndex];
   const lives = difficulty === 'easy' ? null : difficulty === 'medium' ? 5 : 3;
-  const size = target <= 108 ? 5 : target <= 176 ? 6 : 7;
-
-  return {
-    difficulty,
-    level,
-    ...wave,
-    size,
-    target,
-    lives,
-    openTarget,
-    openMin,
-    openMax,
-    decoyRate,
-    // A second decoy (3 arrowed faces) is uncommon, and mostly a Hard peak thing.
-    secondDecoyChance: difficulty === 'hard' ? 0.22 + phaseIndex * 0.02 : difficulty === 'medium' ? 0.08 : 0.02,
-    trapLookChance: difficulty === 'easy' ? 0.35 : difficulty === 'medium' ? 0.55 : 0.72,
-    noise: 1.1,
-    attempts: difficulty === 'hard' ? 5 : 4,
-  };
+  return { difficulty, level, ...wave, target, blockChance, lives, caps };
 }
 
-export function raycast(occ, S, x, y, z, dir) {
-  const v = DIR_VEC[dir];
-  let cx = x + v[0];
-  let cy = y + v[1];
-  let cz = z + v[2];
-  let gap = 0;
-  while (cx >= 0 && cy >= 0 && cz >= 0 && cx < S && cy < S && cz < S) {
-    if (occ[idx(cx, cy, cz, S)]) return { clear: false, gap, bx: cx, by: cy, bz: cz };
-    gap++;
-    cx += v[0];
-    cy += v[1];
-    cz += v[2];
-  }
-  return { clear: true, gap, bx: -1, by: -1, bz: -1 };
+function shapeNameFor(level, phaseIndex, rng) {
+  if (level <= 2) return 'cube';
+  if (level <= 6 && phaseIndex <= 1) return rng() < 0.7 ? 'cube' : 'slab';
+  const casual = ['cube', 'slab', 'corner'];
+  const chunky = ['corner', 'L', 'stair', 'notch', 'slab', 'cube'];
+  const pool = phaseIndex >= 2 || level > 10 ? chunky : casual;
+  return pool[(rng() * pool.length) | 0];
 }
 
-function outwardScore(c, dir, S) {
-  const v = DIR_VEC[dir];
-  const cx = c.x - (S - 1) / 2;
-  const cy = c.y - (S - 1) / 2;
-  const cz = c.z - (S - 1) / 2;
-  return cx * v[0] + cy * v[1] + cz * v[2];
+function voxelsOf(name) {
+  return SHAPES[name].map(([x, y, z]) => ({ x, y, z }));
 }
 
-function viewDot(dir) {
-  const v = DIR_VEC[dir];
-  return v[0] * VIEW[0] + v[1] * VIEW[1] + v[2] * VIEW[2];
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function construct(cells, S, rng, params) {
-  const n = cells.length;
-  const occ = new Uint8Array(S * S * S);
-  const cellIndex = new Int32Array(S * S * S);
-  cellIndex.fill(-1);
-  for (let i = 0; i < n; i++) {
-    const c = cells[i];
-    const id = idx(c.x, c.y, c.z, S);
-    occ[id] = 1;
-    cellIndex[id] = i;
-  }
+function add3(a, b, s = 1) {
+  return [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
+}
 
-  const solDir = new Int16Array(n);
-  solDir.fill(-1);
-  const plannedDir = new Int16Array(n);
-  plannedDir.fill(-1);
-  const depth = new Int16Array(n);
-  const assigned = new Uint8Array(n);
-  const clearSince = new Int16Array(n * 6);
-  clearSince.fill(-1);
-
-  function isClear(ci, dir) {
-    const c = cells[ci];
-    return raycast(occ, S, c.x, c.y, c.z, dir).clear;
-  }
-
-  for (let ci = 0; ci < n; ci++) {
-    for (let d = 0; d < 6; d++) {
-      if (isClear(ci, d)) clearSince[ci * 6 + d] = 0;
+export function extractFaces(voxels) {
+  const set = new Set(voxels.map((v) => v.x + ',' + v.y + ',' + v.z));
+  const n = voxels.length;
+  const cx = voxels.reduce((s, v) => s + v.x, 0) / n;
+  const cy = voxels.reduce((s, v) => s + v.y, 0) / n;
+  const cz = voxels.reduce((s, v) => s + v.z, 0) / n;
+  const world = (x, y, z) => [(x - cx) * VOXEL, (y - cy) * VOXEL, (z - cz) * VOXEL];
+  const faces = [];
+  for (const def of FACE_DEFS) {
+    const squares = [];
+    for (const v of voxels) {
+      const nx = v.x + def.n[0];
+      const ny = v.y + def.n[1];
+      const nz = v.z + def.n[2];
+      if (set.has(nx + ',' + ny + ',' + nz)) continue;
+      squares.push({
+        u: dot([v.x, v.y, v.z], def.u),
+        v: dot([v.x, v.y, v.z], def.v),
+        x: v.x,
+        y: v.y,
+        z: v.z,
+      });
     }
-  }
-
-  // Who becomes free if `ci` leaves? Only the nearest cube on each axis,
-  // and only when the rest of that ray is empty once `ci` is gone.
-  function unlocksOf(ci) {
-    const gained = [];
-    const c = cells[ci];
-    const id = idx(c.x, c.y, c.z, S);
-    occ[id] = 0;
-    for (let d = 0; d < 6; d++) {
-      const v = DIR_VEC[d];
-      let x = c.x + v[0];
-      let y = c.y + v[1];
-      let z = c.z + v[2];
-      let gap = 0;
-      let found = -1;
-      while (x >= 0 && y >= 0 && z >= 0 && x < S && y < S && z < S) {
-        const id2 = idx(x, y, z, S);
-        if (occ[id2]) {
-          found = cellIndex[id2];
-          break;
+    squares.sort((a, b) => a.v - b.v || a.u - b.u);
+    const has = new Map(squares.map((s) => [s.u + ',' + s.v, s]));
+    const used = new Set();
+    for (const s of squares) {
+      const key = s.u + ',' + s.v;
+      if (used.has(key)) continue;
+      let nu = 1;
+      while (has.has(s.u + nu + ',' + s.v) && !used.has(s.u + nu + ',' + s.v)) nu++;
+      let nv = 1;
+      for (;;) {
+        let ok = true;
+        for (let i = 0; i < nu; i++) {
+          const k = s.u + i + ',' + (s.v + nv);
+          if (!has.has(k) || used.has(k)) ok = false;
         }
-        gap++;
-        x += v[0];
-        y += v[1];
-        z += v[2];
+        if (!ok) break;
+        nv++;
       }
-      if (found >= 0 && !assigned[found]) {
-        const openDir = d ^ 1;
-        const jc = cells[found];
-        if (raycast(occ, S, jc.x, jc.y, jc.z, openDir).clear) {
-          gained.push({
-            ci: found,
-            dir: openDir,
-            chain: (depth[ci] || 1) + 1,
-            gap,
-          });
-        }
+      for (let j = 0; j < nv; j++) {
+        for (let i = 0; i < nu; i++) used.add(s.u + i + ',' + (s.v + j));
       }
+      const corner = has.get(s.u + ',' + s.v);
+      const center = world(corner.x, corner.y, corner.z);
+      const origin = add3(add3(add3(center, def.n, VOXEL / 2), def.u, -VOXEL / 2), def.v, -VOXEL / 2);
+      faces.push({
+        nu,
+        nv,
+        n: def.n,
+        u: def.u,
+        v: def.v,
+        ox: origin[0],
+        oy: origin[1],
+        oz: origin[2],
+        su: nu * VOXEL,
+        sv: nv * VOXEL,
+      });
     }
-    occ[id] = 1;
-    return gained;
   }
+  return faces;
+}
 
-  function lineRun(ci, dir) {
-    let best = 1;
-    const c0 = cells[ci];
-    for (let axis = 0; axis < 3; axis++) {
-      let run = 1;
-      for (const sign of [-1, 1]) {
-        let x = c0.x;
-        let y = c0.y;
-        let z = c0.z;
-        while (true) {
-          if (axis === 0) x += sign;
-          else if (axis === 1) y += sign;
-          else z += sign;
-          if (x < 0 || y < 0 || z < 0 || x >= S || y >= S || z >= S) break;
-          const j = cellIndex[idx(x, y, z, S)];
-          if (j < 0 || plannedDir[j] !== dir) break;
-          run++;
-        }
-      }
-      if (run > best) best = run;
+function gridFor(faces, target) {
+  const exposed = faces.reduce((s, f) => s + f.nu * f.nv, 0);
+  const maxSide = faces.reduce((m, f) => Math.max(m, f.nu, f.nv), 1);
+  const cellsWant = (target * 6.6) / 0.88;
+  let g = Math.round(Math.sqrt(cellsWant / exposed));
+  g = Math.min(g, Math.floor(14 / maxSide));
+  return clamp(g, 6, 14);
+}
+
+function laneCells(u, v, dir, gw, gh, blocked) {
+  const d = DIRS[dir];
+  const cells = [];
+  let x = u + d.x;
+  let y = v + d.y;
+  while (x >= 0 && y >= 0 && x < gw && y < gh) {
+    if (blocked && blocked.has(x + ',' + y)) return null;
+    cells.push({ u: x, v: y });
+    x += d.x;
+    y += d.y;
+  }
+  return cells;
+}
+
+function packFace(gw, gh, rng, blockChance) {
+  const body = new Int16Array(gw * gh);
+  body.fill(-1);
+  const at = (u, v) => u + v * gw;
+  const arrows = [];
+  const lanes = [];
+
+  function laneHits(u, v, dir, extra) {
+    const d = DIRS[dir];
+    let x = u + d.x;
+    let y = v + d.y;
+    while (x >= 0 && y >= 0 && x < gw && y < gh) {
+      if (body[at(x, y)] !== -1) return true;
+      if (extra && extra.has(x + ',' + y)) return true;
+      x += d.x;
+      y += d.y;
     }
-    return best;
+    return false;
   }
 
-  const pool = [];
-  function addPool(ci, dir, chain) {
-    assigned[ci] = 1;
-    plannedDir[ci] = dir;
-    depth[ci] = chain;
-    pool.push({ ci, dir });
-  }
-
-  const dirCount = [0, 0, 0, 0, 0, 0];
-  const opening = [];
-  for (let ci = 0; ci < n; ci++) {
-    let bestDir = -1;
-    let bestS = -1e9;
-    for (let d = 0; d < 6; d++) {
-      if (clearSince[ci * 6 + d] < 0) continue;
-      const s = outwardScore(cells[ci], d, S) * 2 + viewDot(d) * 0.35 + rng() * 0.5;
-      if (s > bestS) {
-        bestS = s;
-        bestDir = d;
-      }
-    }
-    if (bestDir < 0) continue;
-    const u = unlocksOf(ci);
-    opening.push({ ci, dir: bestDir, unlocks: u.length, score: u.length * 3 + bestS });
-  }
-  opening.sort((a, b) => b.score - a.score || a.ci - b.ci);
-
-  function tryAddOpening(allowRun) {
-    for (const o of opening) {
-      if (pool.length >= params.openTarget) break;
-      if (assigned[o.ci]) continue;
-      // Re-pick the direction to spread arrows around, still preferring outward.
-      let bestDir = o.dir;
-      let bestS = -1e9;
-      for (let d = 0; d < 6; d++) {
-        if (clearSince[o.ci * 6 + d] < 0) continue;
-        let s = outwardScore(cells[o.ci], d, S) * 2 - dirCount[d] * 1.7 + rng() * 0.4;
-        if (!allowRun && lineRun(o.ci, d) >= 4) s -= 6;
-        if (s > bestS) {
-          bestS = s;
-          bestDir = d;
+  function blocksExisting(cells) {
+    let n = 0;
+    const seen = new Set();
+    for (const c of cells) {
+      for (let i = 0; i < lanes.length; i++) {
+        if (seen.has(i)) continue;
+        if (lanes[i].has(c.u + ',' + c.v)) {
+          seen.add(i);
+          n++;
         }
       }
-      if (!allowRun && lineRun(o.ci, bestDir) >= 5 && pool.length >= params.openMin) continue;
-      addPool(o.ci, bestDir, 1);
-      dirCount[bestDir]++;
     }
+    return n;
   }
-  tryAddOpening(false);
-  if (pool.length < params.openMin) tryAddOpening(true);
 
-  const order = [];
-  let step = 0;
-  let guard = n + 2;
-  while (order.length < n && guard-- > 0) {
-    if (pool.length === 0) {
-      let found = null;
-      let foundSince = -1;
-      for (let ci = 0; ci < n; ci++) {
-        if (assigned[ci]) continue;
-        for (let d = 0; d < 6; d++) {
-          const since = clearSince[ci * 6 + d];
-          if (since < 0) continue;
-          if (!isClear(ci, d)) continue;
-          if (since >= foundSince) {
-            foundSince = since;
-            found = { ci, dir: d };
+  function candidates(wantBlock, mode) {
+    const found = [];
+    const tries = mode === 'short' ? 48 : 32;
+    for (let t = 0; t < tries; t++) {
+      const u0 = (rng() * gw) | 0;
+      const v0 = (rng() * gh) | 0;
+      if (body[at(u0, v0)] !== -1) continue;
+      const path = [{ u: u0, v: v0 }];
+      const seen = new Set([u0 + ',' + v0]);
+      let want = 4;
+      if (mode === 'long') want = 12 + ((rng() * 7) | 0);
+      else if (mode === 'mid') want = 6 + ((rng() * 5) | 0);
+      else want = 2 + ((rng() * 3) | 0);
+      let prev = -1;
+      while (path.length < want) {
+        const cur = path[path.length - 1];
+        const opts = [];
+        for (let d = 0; d < 4; d++) {
+          if (prev >= 0 && d === (prev ^ 1)) continue;
+          const nu = cur.u + DIRS[d].x;
+          const nv = cur.v + DIRS[d].y;
+          if (nu < 0 || nv < 0 || nu >= gw || nv >= gh) continue;
+          const k = nu + ',' + nv;
+          if (seen.has(k) || body[at(nu, nv)] !== -1) continue;
+          opts.push({ d, u: nu, v: nv, w: d === prev ? 4 : 1 });
+        }
+        if (!opts.length) break;
+        let roll = rng() * opts.reduce((s, o) => s + o.w, 0);
+        let pick = opts[0];
+        for (const o of opts) {
+          roll -= o.w;
+          if (roll <= 0) {
+            pick = o;
+            break;
           }
         }
+        path.push({ u: pick.u, v: pick.v });
+        seen.add(pick.u + ',' + pick.v);
+        prev = pick.d;
       }
-      if (!found) return null;
-      addPool(found.ci, found.dir, 1);
-    }
-
-    const desired = Math.max(0, params.openTarget - (pool.length - 1));
-    let best = null;
-    let bestScore = -1e18;
-    for (let pi = 0; pi < pool.length; pi++) {
-      const p = pool[pi];
-      const gained = unlocksOf(p.ci);
-      // Prefer freeing a cube that was touching the blocker, so its arrow
-      // visibly pointed into that neighbor a moment ago.
-      const touching = gained.filter((g) => g.gap === 0).length;
-      let score = -Math.abs(gained.length - desired) * 5;
-      score += Math.min(gained.length, params.openMax) * 1.2;
-      score += touching * 0.8;
-      score -= lineRun(p.ci, p.dir) > 3 ? 2 : 0;
-      score += rng() * params.noise;
-      if (score > bestScore) {
-        bestScore = score;
-        best = { p, gained };
+      if (path.length < 2) continue;
+      const ends = [
+        { head: path.length - 1, cells: path },
+        { head: 0, cells: path.slice().reverse() },
+      ];
+      for (const end of ends) {
+        const cells = end.cells;
+        const head = cells[cells.length - 1];
+        const prevC = cells[cells.length - 2];
+        const dx = head.u - prevC.u;
+        const dy = head.v - prevC.v;
+        let dir = 3;
+        if (dx === 1) dir = 0;
+        else if (dx === -1) dir = 1;
+        else if (dy === 1) dir = 2;
+        const own = new Set(cells.map((c) => c.u + ',' + c.v));
+        if (laneHits(head.u, head.v, dir, own)) continue;
+        if (mode === 'long' && cells.length < 8) continue;
+        if (mode === 'mid' && cells.length < 5) continue;
+        const blocks = blocksExisting(cells);
+        if (wantBlock && blocks === 0) continue;
+        if (blocks > 2) continue;
+        const score = cells.length * 3 + (wantBlock && blocks === 1 ? 10 : 0) + (blocks === 0 ? 2 : 0) + rng();
+        found.push({ cells, dir, head, blocks, score });
       }
     }
+    found.sort((a, b) => b.score - a.score);
+    return found[0] || null;
+  }
 
-    const { p, gained } = best;
-    solDir[p.ci] = p.dir;
-    order.push(p.ci);
-    const c = cells[p.ci];
-    occ[idx(c.x, c.y, c.z, S)] = 0;
-    const pix = pool.findIndex((q) => q.ci === p.ci);
-    pool.splice(pix, 1);
-    step++;
+  function commit(best) {
+    const id = arrows.length;
+    for (const c of best.cells) body[at(c.u, c.v)] = id;
+    const lane = laneCells(best.head.u, best.head.v, best.dir, gw, gh, null);
+    arrows.push({ cells: best.cells, dir: best.dir, lane });
+    lanes.push(new Set(lane.map((c) => c.u + ',' + c.v)));
+  }
 
-    for (const g of gained) {
-      const k = g.ci * 6 + g.dir;
-      if (clearSince[k] < 0) clearSince[k] = step;
-    }
-
-    const sorted = gained.slice().sort((a, b) => {
-      if ((a.gap === 0) !== (b.gap === 0)) return a.gap === 0 ? -1 : 1;
-      if (lineRun(a.ci, a.dir) !== lineRun(b.ci, b.dir)) return lineRun(a.ci, a.dir) - lineRun(b.ci, b.dir);
-      return rng() - 0.5;
-    });
-
-    const want = Math.max(0, params.openTarget - pool.length);
-    const cap = Math.max(0, params.openMax - pool.length);
+  function pass(mode, limit, maxAdd) {
+    let misses = 0;
     let added = 0;
-    for (const g of sorted) {
-      if (added >= cap) break;
-      if (added >= want && pool.length >= params.openMin) break;
-      if (assigned[g.ci]) continue;
-      if (lineRun(g.ci, g.dir) >= 4 && pool.length >= params.openMin) continue;
-      addPool(g.ci, g.dir, g.chain);
+    while (misses < limit && added < maxAdd) {
+      const wantBlock = arrows.length > 0 && rng() < blockChance;
+      let best = candidates(wantBlock, mode);
+      if (!best && wantBlock) best = candidates(false, mode);
+      if (!best) {
+        misses++;
+        continue;
+      }
+      misses = 0;
+      commit(best);
       added++;
     }
-    if (pool.length < params.openMin) {
-      for (const g of sorted) {
-        if (pool.length >= params.openMin) break;
-        if (assigned[g.ci]) continue;
-        addPool(g.ci, g.dir, g.chain);
-      }
-    }
-    if (pool.length < Math.min(params.openMin, n - order.length)) {
-      const stale = [];
-      for (let ci = 0; ci < n; ci++) {
-        if (assigned[ci]) continue;
-        let bd = -1;
-        let bs = -1;
-        for (let d = 0; d < 6; d++) {
-          const s = clearSince[ci * 6 + d];
-          if (s > bs && isClear(ci, d)) {
-            bs = s;
-            bd = d;
-          }
+  }
+
+  const area = gw * gh;
+  pass('long', 10, Math.max(1, Math.round((area * 0.18) / 13)));
+  pass('mid', 14, Math.max(1, Math.round((area * 0.22) / 8)));
+
+  const border = [];
+  for (let u = 0; u < gw; u++) {
+    border.push({ u, v: 0, out: 3 });
+    if (gh > 1) border.push({ u, v: gh - 1, out: 2 });
+  }
+  for (let v = 0; v < gh; v++) {
+    border.push({ u: 0, v, out: 1 });
+    if (gw > 1) border.push({ u: gw - 1, v, out: 0 });
+  }
+  for (let i = border.length - 1; i > 0; i--) {
+    const j = (rng() * (i + 1)) | 0;
+    const tmp = border[i];
+    border[i] = border[j];
+    border[j] = tmp;
+  }
+  for (const e of border) {
+    if (body[at(e.u, e.v)] !== -1) continue;
+    const inn = e.out ^ 1;
+    const path = [{ u: e.u, v: e.v }];
+    const seen = new Set([e.u + ',' + e.v]);
+    let prev = inn;
+    const want = 3 + ((rng() * 6) | 0);
+    while (path.length < want) {
+      const cur = path[path.length - 1];
+      let nd = -1;
+      let nu = 0;
+      let nv = 0;
+      let bestW = -1;
+      for (let d = 0; d < 4; d++) {
+        if (d === (prev ^ 1)) continue;
+        const x = cur.u + DIRS[d].x;
+        const y = cur.v + DIRS[d].y;
+        if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
+        const k = x + ',' + y;
+        if (seen.has(k) || body[at(x, y)] !== -1) continue;
+        const w = path.length === 1 ? (d === inn ? 6 : 1) : d === prev ? 3 : 1;
+        if (w > bestW) {
+          bestW = w;
+          nd = d;
+          nu = x;
+          nv = y;
         }
-        if (bd >= 0) stale.push({ ci, dir: bd, since: bs });
       }
-      stale.sort((a, b) => b.since - a.since || a.ci - b.ci);
-      for (const s of stale) {
-        if (pool.length >= params.openTarget) break;
-        if (pool.length >= params.openMin && s.since < step) break;
-        addPool(s.ci, s.dir, depth[s.ci] || 1);
-      }
+      if (nd < 0) break;
+      path.push({ u: nu, v: nv });
+      seen.add(nu + ',' + nv);
+      prev = nd;
     }
+    if (path.length < 2) continue;
+    const cells = path.slice().reverse();
+    const head = cells[cells.length - 1];
+    if (head.u !== e.u || head.v !== e.v) continue;
+    const own = new Set(cells.map((c) => c.u + ',' + c.v));
+    if (laneHits(head.u, head.v, e.out, own)) continue;
+    commit({ cells, dir: e.out, head, blocks: 0, score: cells.length });
   }
 
-  if (order.length !== n) return null;
-
-  const arrows = assignArrows(cells, solDir, order, S, rng, params, occ);
-  return { solDir, order, arrows, depth };
-}
-
-function exposed(occ, S, x, y, z, face) {
-  const v = DIR_VEC[face];
-  const nx = x + v[0];
-  const ny = y + v[1];
-  const nz = z + v[2];
-  if (nx < 0 || ny < 0 || nz < 0 || nx >= S || ny >= S || nz >= S) return true;
-  return !occ[idx(nx, ny, nz, S)];
-}
-
-function chooseFace(cell, dir, occ0, occ, S, rng) {
-  const faces = perpDirs(dir);
-  let best = faces[0];
-  let bestS = -1e9;
-  for (const f of faces) {
-    let s = rng() * 0.55;
-    if (exposed(occ0, S, cell.x, cell.y, cell.z, f)) s += 3.2;
-    if (exposed(occ, S, cell.x, cell.y, cell.z, f)) s += 0.6;
-    const dot = viewDot(f);
-    if (dot > 0.15) s += 2.4 * dot;
-    if (s > bestS) {
-      bestS = s;
-      best = f;
-    }
-  }
-  return best;
-}
-
-function pickDecoyDir(cell, face, used, occ, S, rng, trapLookChance) {
-  const options = [];
-  for (const d of perpDirs(face)) {
-    if (used.has(d)) continue;
-    const hit = raycast(occ, S, cell.x, cell.y, cell.z, d);
-    if (hit.clear) continue;
-    options.push({ d, gap: hit.gap });
-  }
-  if (!options.length) return null;
-  const wantLook = rng() < trapLookChance;
-  options.sort((a, b) => {
-    const af = a.gap >= 1 ? 1 : 0;
-    const bf = b.gap >= 1 ? 1 : 0;
-    if (wantLook && af !== bf) return bf - af;
-    if (!wantLook && af !== bf) return af - bf;
-    return rng() - 0.5;
-  });
-  return options[0].d;
-}
-
-function assignArrows(cells, solDir, order, S, rng, params) {
-  const n = cells.length;
-  const occ = new Uint8Array(S * S * S);
-  const occ0 = new Uint8Array(S * S * S);
-  for (const c of cells) {
-    const id = idx(c.x, c.y, c.z, S);
-    occ[id] = 1;
-    occ0[id] = 1;
-  }
-  const arrows = Array.from({ length: n }, () => []);
-  const want = Math.round(params.decoyRate * n);
-  // Earlier cubes still have neighbors around, so a blocked decoy is easy to place.
-  const early = order.slice();
-  const decoySet = new Set();
-  for (let i = 0; i < early.length && decoySet.size < want; i++) {
-    const ci = early[i];
-    const bias = 1 - i / n;
-    if (rng() < 0.25 + bias * 0.9) decoySet.add(ci);
-  }
-  for (let i = 0; i < early.length && decoySet.size < want; i++) decoySet.add(early[i]);
-
-  const facesAll = [0, 1, 2, 3, 4, 5];
-  for (let s = 0; s < order.length; s++) {
-    const ci = order[s];
-    const d = solDir[ci];
-    const cell = cells[ci];
-    const face = chooseFace(cell, d, occ0, occ, S, rng);
-    arrows[ci].push({ faceId: face, dirId: d, role: 'true' });
-    if (decoySet.has(ci)) {
-      const usedDirs = new Set([d]);
-      const usedFaces = new Set([face]);
-      const extras = rng() < params.secondDecoyChance ? 2 : 1;
-      const faces = facesAll.slice();
-      for (let i = faces.length - 1; i > 0; i--) {
-        const j = (rng() * (i + 1)) | 0;
-        const tmp = faces[i];
-        faces[i] = faces[j];
-        faces[j] = tmp;
+  function growAt(u0, v0) {
+    if (body[at(u0, v0)] !== -1) return null;
+    const path = [{ u: u0, v: v0 }];
+    const seen = new Set([u0 + ',' + v0]);
+    const want = 2 + ((rng() * 3) | 0);
+    let prev = -1;
+    while (path.length < want) {
+      const cur = path[path.length - 1];
+      let nd = -1;
+      let nu = 0;
+      let nv = 0;
+      let bestW = -1;
+      for (let d = 0; d < 4; d++) {
+        if (prev >= 0 && d === (prev ^ 1)) continue;
+        const x = cur.u + DIRS[d].x;
+        const y = cur.v + DIRS[d].y;
+        if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
+        const k = x + ',' + y;
+        if (seen.has(k) || body[at(x, y)] !== -1) continue;
+        const w = d === prev ? 3 : 1;
+        if (w > bestW) {
+          bestW = w;
+          nd = d;
+          nu = x;
+          nv = y;
+        }
       }
-      let placed = 0;
-      for (const f of faces) {
-        if (placed >= extras) break;
-        if (usedFaces.has(f)) continue;
-        const dir = pickDecoyDir(cell, f, usedDirs, occ, S, rng, params.trapLookChance);
-        if (dir == null) continue;
-        arrows[ci].push({ faceId: f, dirId: dir, role: 'decoy' });
-        usedDirs.add(dir);
-        usedFaces.add(f);
-        placed++;
+      if (nd < 0) break;
+      path.push({ u: nu, v: nv });
+      seen.add(nu + ',' + nv);
+      prev = nd;
+    }
+    if (path.length < 2) return null;
+    const options = [path, path.slice().reverse()];
+    for (const cells of options) {
+      const head = cells[cells.length - 1];
+      const prevC = cells[cells.length - 2];
+      const dx = head.u - prevC.u;
+      const dy = head.v - prevC.v;
+      let dir = 3;
+      if (dx === 1) dir = 0;
+      else if (dx === -1) dir = 1;
+      else if (dy === 1) dir = 2;
+      const own = new Set(cells.map((c) => c.u + ',' + c.v));
+      if (laneHits(head.u, head.v, dir, own)) continue;
+      if (blocksExisting(cells) > 3) continue;
+      return { cells, dir, head, blocks: 0, score: cells.length };
+    }
+    return null;
+  }
+
+  for (let sweep = 0; sweep < 4; sweep++) {
+    let added = 0;
+    for (let v = 0; v < gh; v++) {
+      for (let u = 0; u < gw; u++) {
+        if (body[at(u, v)] !== -1) continue;
+        const snake = growAt(u, v);
+        if (!snake) continue;
+        commit(snake);
+        added++;
       }
     }
-    occ[idx(cell.x, cell.y, cell.z, S)] = 0;
+    if (!added) break;
   }
-  return arrows;
+  let covered = 0;
+  for (let i = 0; i < body.length; i++) if (body[i] !== -1) covered++;
+  return { arrows, covered, cells: gw * gh };
 }
 
-function longestRun(cells, dirs, S) {
-  const cellIndex = new Int32Array(S * S * S);
-  cellIndex.fill(-1);
-  for (let i = 0; i < cells.length; i++) {
-    const c = cells[i];
-    cellIndex[idx(c.x, c.y, c.z, S)] = i;
-  }
-  let max = 1;
-  for (let axis = 0; axis < 3; axis++) {
-    const groups = new Map();
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      const key = axis === 0 ? c.y + ',' + c.z : axis === 1 ? c.x + ',' + c.z : c.x + ',' + c.y;
-      let g = groups.get(key);
-      if (!g) groups.set(key, (g = []));
-      g.push(i);
-    }
-    for (const g of groups.values()) {
-      g.sort((a, b) => {
-        const ca = cells[a];
-        const cb = cells[b];
-        const va = axis === 0 ? ca.x : axis === 1 ? ca.y : ca.z;
-        const vb = axis === 0 ? cb.x : axis === 1 ? cb.y : cb.z;
-        return va - vb;
+function buildFaces(shapeName, g, rng, blockChance) {
+  const voxels = voxelsOf(shapeName);
+  const geom = extractFaces(voxels);
+  const faces = geom.map((f, i) => ({
+    ...f,
+    id: i,
+    gw: Math.min(14, f.nu * g),
+    gh: Math.min(14, f.nv * g),
+  }));
+  const arrows = [];
+  let covered = 0;
+  let cellCount = 0;
+  for (const face of faces) {
+    const packed = packFace(face.gw, face.gh, rng, blockChance);
+    covered += packed.covered;
+    cellCount += packed.cells;
+    for (const a of packed.arrows) {
+      arrows.push({
+        id: arrows.length,
+        face: face.id,
+        cells: a.cells,
+        dir: a.dir,
+        lane: a.lane,
+        removal: 0,
       });
-      let run = 1;
-      for (let i = 1; i < g.length; i++) {
-        const pa = cells[g[i - 1]];
-        const pb = cells[g[i]];
-        const va = axis === 0 ? pa.x : axis === 1 ? pa.y : pa.z;
-        const vb = axis === 0 ? pb.x : axis === 1 ? pb.y : pb.z;
-        if (vb === va + 1 && dirs[g[i]] === dirs[g[i - 1]]) run++;
-        else run = 1;
-        if (run > max) max = run;
-      }
     }
   }
-  return max;
+  // First packed on a face leaves last. Walk each face from the end and
+  // round-robin so every face contributes a free arrow before we dig deeper.
+  const groups = faces.map(() => []);
+  for (const a of arrows) groups[a.face].push(a);
+  const idx = groups.map((g) => g.length - 1);
+  let rank = 0;
+  while (rank < arrows.length) {
+    let progressed = false;
+    for (let f = 0; f < groups.length; f++) {
+      if (idx[f] < 0) continue;
+      groups[f][idx[f]].removal = rank++;
+      idx[f]--;
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  return { faces, arrows, covered, cellCount, voxels };
 }
 
-export function analyze(puzzle) {
-  const S = puzzle.size;
-  const blocks = puzzle.blocks;
-  const n = blocks.length;
-  const occ = new Uint8Array(S * S * S);
-  for (const b of blocks) occ[idx(b.x, b.y, b.z, S)] = 1;
-
-  const order = puzzle.solution;
-  const openCounts = [];
-  let openMin = Infinity;
-  let openMax = 0;
-  let openSum = 0;
-  let considered = 0;
-  let inBand = 0;
-  const openMinBand = puzzle.openMin ?? 1;
-  const openMaxBand = puzzle.openMax ?? 99;
-
-  function countOpen() {
-    let c = 0;
-    for (let i = 0; i < n; i++) {
-      if (!occ[idx(blocks[i].x, blocks[i].y, blocks[i].z, S)]) continue;
-      const b = blocks[i];
-      for (let a = 0; a < b.arrows.length; a++) {
-        if (raycast(occ, S, b.x, b.y, b.z, b.arrows[a].dirId).clear) c++;
+function faceSolvable(arrows) {
+  const byFace = new Map();
+  for (const a of arrows) {
+    if (!byFace.has(a.face)) byFace.set(a.face, []);
+    byFace.get(a.face).push(a);
+  }
+  for (const list of byFace.values()) {
+    const order = list.slice().sort((a, b) => a.removal - b.removal);
+    const alive = new Set(order.map((a) => a.id));
+    const body = new Map();
+    for (const a of order) {
+      for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+    }
+    for (const a of order) {
+      for (const c of a.lane) {
+        const id = body.get(a.face + ':' + c.u + ',' + c.v);
+        if (id != null && alive.has(id)) return false;
       }
+      alive.delete(a.id);
+      for (const c of a.cells) body.delete(a.face + ':' + c.u + ',' + c.v);
     }
-    return c;
   }
-
-  let openMinMain = Infinity;
-  for (let s = 0; s < order.length; s++) {
-    const open = countOpen();
-    openCounts.push(open);
-    openSum += open;
-    if (open < openMin) openMin = open;
-    if (open > openMax) openMax = open;
-    const remaining = n - s;
-    if (remaining >= openMaxBand) {
-      considered++;
-      if (open < openMinMain) openMinMain = open;
-      if (open >= openMinBand && open <= openMaxBand) inBand++;
-    }
-    const b = blocks[order[s]];
-    const hit = raycast(occ, S, b.x, b.y, b.z, b.solutionDirId);
-    if (!hit.clear) {
-      return { ok: false, reason: 'solution blocked at step ' + s, openCounts };
-    }
-    occ[idx(b.x, b.y, b.z, S)] = 0;
-  }
-
-  // Dependency: closest original cube on the true exit ray must leave first.
-  const full = new Uint8Array(S * S * S);
-  const at = new Int32Array(S * S * S);
-  at.fill(-1);
-  for (let i = 0; i < n; i++) {
-    const b = blocks[i];
-    const id = idx(b.x, b.y, b.z, S);
-    full[id] = 1;
-    at[id] = i;
-  }
-  const pred = new Int32Array(n);
-  pred.fill(-1);
-  for (let i = 0; i < n; i++) {
-    const b = blocks[i];
-    const hit = raycast(full, S, b.x, b.y, b.z, b.solutionDirId);
-    if (!hit.clear) pred[i] = at[idx(hit.bx, hit.by, hit.bz, S)];
-  }
-  const memo = new Int16Array(n);
-  memo.fill(-1);
-  const stack = new Uint8Array(n);
-  function chain(i) {
-    if (memo[i] >= 0) return memo[i];
-    if (stack[i]) return 1;
-    stack[i] = 1;
-    const d = pred[i] < 0 ? 1 : chain(pred[i]) + 1;
-    stack[i] = 0;
-    memo[i] = d;
-    return d;
-  }
-  let depth = 1;
-  for (let i = 0; i < n; i++) depth = Math.max(depth, chain(i));
-
-  let decoys = 0;
-  let multi = 0;
-  let traps = 0;
-  let lookFreeCubes = 0;
-  const dirs = new Int16Array(n);
-  for (let i = 0; i < n; i++) {
-    const b = blocks[i];
-    if (b.arrows.length >= 2) multi++;
-    let cubeTrap = false;
-    for (const a of b.arrows) {
-      if (a.role === 'decoy') decoys++;
-      const hit = raycast(full, S, b.x, b.y, b.z, a.dirId);
-      if (!hit.clear && hit.gap >= 1) {
-        traps++;
-        cubeTrap = true;
-      }
-    }
-    if (cubeTrap) lookFreeCubes++;
-    dirs[i] = b.solutionDirId;
-  }
-
-  const openAvg = order.length ? openSum / order.length : 0;
-  return {
-    ok: true,
-    blocks: n,
-    openAvg,
-    openMin: openMin === Infinity ? 0 : openMin,
-    openMinMain: openMinMain === Infinity ? (openMin === Infinity ? 0 : openMin) : openMinMain,
-    openMax,
-    inBand: considered ? inBand / considered : 1,
-    considered,
-    depth,
-    decoyRate: n ? decoys / n : 0,
-    decoyCubes: multi / n,
-    multiRate: multi / n,
-    traps,
-    lookFreeCubes,
-    maxRun: longestRun(blocks, dirs, S),
-    phase: puzzle.phase,
-    openTarget: puzzle.openTarget,
-    openMinBand,
-    openMaxBand,
-  };
+  return true;
 }
 
-export function simulateSolution(puzzle) {
-  const report = analyze(puzzle);
-  return report.ok;
+export function laneBlockedBy(arrow, aliveIds, bodyIndex) {
+  for (const c of arrow.lane) {
+    const id = bodyIndex.get(arrow.face + ':' + c.u + ',' + c.v);
+    if (id != null && aliveIds.has(id) && id !== arrow.id) return true;
+  }
+  return false;
 }
 
-export function randomPlayout(puzzle, seed) {
+export function greedyClear(puzzle, seed) {
   const rng = mulberry32(seed >>> 0);
-  const S = puzzle.size;
-  const blocks = puzzle.blocks;
-  const n = blocks.length;
-  const alive = new Uint8Array(n);
-  alive.fill(1);
-  const occ = new Uint8Array(S * S * S);
-  for (let i = 0; i < n; i++) occ[idx(blocks[i].x, blocks[i].y, blocks[i].z, S)] = 1;
-  let left = n;
-  const guardMax = n + 1;
-  let guard = guardMax;
+  const arrows = puzzle.arrows;
+  const alive = new Set(arrows.map((a) => a.id));
+  const body = new Map();
+  for (const a of arrows) {
+    for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
+  }
+  let left = arrows.length;
+  let guard = left + 2;
   while (left > 0 && guard-- > 0) {
-    let seen = 0;
-    let pickI = -1;
-    for (let i = 0; i < n; i++) {
-      if (!alive[i]) continue;
-      const b = blocks[i];
-      for (let a = 0; a < b.arrows.length; a++) {
-        if (!raycast(occ, S, b.x, b.y, b.z, b.arrows[a].dirId).clear) continue;
-        seen++;
-        if (rng() < 1 / seen) pickI = i;
-      }
+    const free = [];
+    for (const a of arrows) {
+      if (!alive.has(a.id)) continue;
+      if (!laneBlockedBy(a, alive, body)) free.push(a);
     }
-    if (seen === 0) return { ok: false, left };
-    alive[pickI] = 0;
-    const b = blocks[pickI];
-    occ[idx(b.x, b.y, b.z, S)] = 0;
+    if (!free.length) return { ok: false, left };
+    const pick = free[(rng() * free.length) | 0];
+    alive.delete(pick.id);
+    for (const c of pick.cells) body.delete(pick.face + ':' + c.u + ',' + c.v);
     left--;
   }
   return { ok: left === 0, left };
 }
 
-// Any clear arrow keeps the designated exits of whoever remains solvable,
-// because cubes only leave.
-export function verifyPreserved(puzzle, seed) {
-  const rng = mulberry32((seed ^ 0x51ed) >>> 0);
-  const S = puzzle.size;
-  const blocks = puzzle.blocks;
-  const n = blocks.length;
-  const alive = new Uint8Array(n);
-  alive.fill(1);
-  const occ = new Uint8Array(S * S * S);
-  for (let i = 0; i < n; i++) occ[idx(blocks[i].x, blocks[i].y, blocks[i].z, S)] = 1;
-
-  function designatedWorks() {
-    const occ2 = occ.slice();
-    const rest = [];
-    for (let i = 0; i < n; i++) if (alive[i]) rest.push(i);
-    rest.sort((a, b) => blocks[a].solutionStep - blocks[b].solutionStep);
-    for (const i of rest) {
-      const b = blocks[i];
-      if (!raycast(occ2, S, b.x, b.y, b.z, b.solutionDirId).clear) return false;
-      occ2[idx(b.x, b.y, b.z, S)] = 0;
-    }
-    return true;
+export function analyze(puzzle) {
+  const arrows = puzzle.arrows;
+  const alive = new Set(arrows.map((a) => a.id));
+  const body = new Map();
+  for (const a of arrows) {
+    for (const c of a.cells) body.set(a.face + ':' + c.u + ',' + c.v, a.id);
   }
-
-  if (!designatedWorks()) return false;
-  const steps = Math.min(10, Math.max(3, (n / 8) | 0));
-  for (let s = 0; s < steps; s++) {
-    let seen = 0;
-    let pickI = -1;
-    for (let i = 0; i < n; i++) {
-      if (!alive[i]) continue;
-      const b = blocks[i];
-      for (let a = 0; a < b.arrows.length; a++) {
-        if (!raycast(occ, S, b.x, b.y, b.z, b.arrows[a].dirId).clear) continue;
-        seen++;
-        if (rng() < 1 / seen) pickI = i;
-      }
+  let free0 = 0;
+  for (const a of arrows) if (!laneBlockedBy(a, alive, body)) free0++;
+  const order = arrows.slice().sort((a, b) => a.removal - b.removal);
+  let minFree = Infinity;
+  let sum = 0;
+  let steps = 0;
+  for (const a of order) {
+    let free = 0;
+    for (const b of arrows) {
+      if (!alive.has(b.id)) continue;
+      if (!laneBlockedBy(b, alive, body)) free++;
     }
-    if (seen === 0) return false;
-    alive[pickI] = 0;
-    const b = blocks[pickI];
-    occ[idx(b.x, b.y, b.z, S)] = 0;
-    if (!designatedWorks()) return false;
+    if (alive.size >= 4) {
+      if (free < minFree) minFree = free;
+      sum += free;
+      steps++;
+    }
+    alive.delete(a.id);
+    for (const c of a.cells) body.delete(a.face + ':' + c.u + ',' + c.v);
   }
-  return true;
+  const lengths = arrows.map((a) => a.cells.length);
+  const avgLen = lengths.reduce((s, n) => s + n, 0) / lengths.length;
+  const long = lengths.filter((n) => n >= 8).length / lengths.length;
+  return {
+    arrows: arrows.length,
+    coverage: puzzle.covered / puzzle.cellCount,
+    free0,
+    freeAvg: steps ? sum / steps : free0,
+    freeMin: minFree === Infinity ? free0 : minFree,
+    avgLen,
+    long,
+    maxLen: Math.max(...lengths),
+    phase: puzzle.phase,
+    shape: puzzle.shape,
+    grid: puzzle.grid,
+  };
 }
 
-function materialize(cells, built, params, shapeName, seed) {
-  const blocks = cells.map((c, i) => {
-    const arrows = built.arrows[i].map((a) => ({
-      face: DIR_NAMES[a.faceId],
-      dir: DIR_NAMES[a.dirId],
-      faceId: a.faceId,
-      dirId: a.dirId,
-      role: a.role,
-    }));
-    return {
-      x: c.x,
-      y: c.y,
-      z: c.z,
-      arrows,
-      solutionDir: DIR_NAMES[built.solDir[i]],
-      solutionDirId: built.solDir[i],
-      solutionStep: 0,
-    };
-  });
-  built.order.forEach((ci, step) => {
-    blocks[ci].solutionStep = step;
-  });
+function generateOnce(rng, params) {
+  let shape = shapeNameFor(params.level, params.phaseIndex, rng);
+  let geom = extractFaces(voxelsOf(shape));
+  let g = gridFor(geom, params.target);
+  const exposed = geom.reduce((s, f) => s + f.nu * f.nv, 0);
+  const est = (exposed * g * g * 0.88) / 6.6;
+  if (est < params.target * 0.9) {
+    shape = 'cube';
+    geom = extractFaces(voxelsOf(shape));
+    g = gridFor(geom, params.target);
+  }
+  if (params.difficulty === 'easy' && params.level <= 2) g = clamp(g, 8, 9);
+  if (params.difficulty === 'medium') g = clamp(g + 1, 10, 14);
+  if (params.difficulty === 'hard') g = clamp(g + 1, 13, 14);
+  const built = buildFaces(shape, g, rng, params.blockChance);
+  if (!built.arrows.length) return null;
+  if (!faceSolvable(built.arrows)) return null;
   const puzzle = {
     difficulty: params.difficulty,
     level: params.level,
-    seed,
-    size: params.size,
-    lives: params.lives,
     phase: params.phase,
     phaseIndex: params.phaseIndex,
-    cycle: params.cycle,
-    creep: params.creep,
-    shape: shapeName,
-    openTarget: params.openTarget,
-    openMin: params.openMin,
-    openMax: params.openMax,
-    decoyRateTarget: params.decoyRate,
-    blocks,
-    solution: built.order.slice(),
+    seed: params.seed,
+    lives: params.lives,
+    shape,
+    grid: g,
+    faces: built.faces,
+    arrows: built.arrows,
+    covered: built.covered,
+    cellCount: built.cellCount,
+    target: params.target,
   };
-  const stats = analyze(puzzle);
-  puzzle.stats = stats;
-  puzzle.score = scoreOf(stats, params);
-  return puzzle;
-}
-
-function scoreOf(stats, params) {
-  if (!stats.ok) return -1e9;
-  let s = 0;
-  s -= Math.abs(stats.openAvg - params.openTarget) * 8;
-  s += stats.inBand * 60;
-  if (stats.openMin < 1) s -= 5000;
-  else if (stats.openMin < params.openMin) s -= (params.openMin - stats.openMin) * 10;
-  if (stats.openMax > params.openMax + 3) s -= (stats.openMax - params.openMax) * 4;
-  s -= Math.abs(stats.multiRate - params.decoyRate) * 30;
-  s -= Math.max(0, stats.maxRun - 4) * 6;
-  // Single-file chains feel like a puzzle. A deep-but-wide board is fine.
-  if (stats.openAvg < params.openMin) s -= 40;
-  s += Math.min(stats.traps, 24) * 0.35;
-  if (params.difficulty !== 'easy' && stats.traps < 2) s -= 6;
-  return s;
-}
-
-function buildAttempt(rng, params, seed) {
-  const shape = makeShape(rng, params.size, params.target);
-  if (shape.cells.length < 8) return null;
-  const built = construct(shape.cells, params.size, rng, params);
-  if (!built) return null;
-  const puzzle = materialize(shape.cells, built, params, shape.name, seed);
-  if (!puzzle.stats.ok) return null;
+  puzzle.stats = analyze(puzzle);
+  const err = Math.abs(puzzle.stats.arrows - params.target);
+  const cover = puzzle.stats.coverage;
+  puzzle.score = cover * 80 - err * 0.35 + Math.min(puzzle.stats.avgLen, 12) + (puzzle.stats.free0 > 0 ? 4 : -20);
+  if (cover < 0.85) puzzle.score -= 30;
   return puzzle;
 }
 
 export function generateLevel(difficulty, level) {
   const params = specFor(difficulty, level);
-  const seed = hashSeed(difficulty + ':' + level + ':facet-casual-1');
+  const seed = hashSeed(difficulty + ':' + level + ':facet-snakes-1');
+  params.seed = seed;
   let best = null;
-  for (let a = 0; a < params.attempts; a++) {
+  for (let a = 0; a < 6; a++) {
     const rng = mulberry32((seed ^ Math.imul(a + 1, 0x9e3779b1)) >>> 0);
-    const puzzle = buildAttempt(rng, params, seed);
+    const puzzle = generateOnce(rng, params);
     if (!puzzle) continue;
     if (!best || puzzle.score > best.score) best = puzzle;
   }
-  if (!best) {
-    const rng = mulberry32(seed);
-    best = buildAttempt(rng, { ...params, openMin: 1, openTarget: Math.max(4, params.openTarget) }, seed);
-  }
-  if (!best) throw new Error('Failed to generate ' + difficulty + ' level ' + level);
+  if (!best) throw new Error('Failed to build ' + difficulty + ' ' + level);
   return best;
 }

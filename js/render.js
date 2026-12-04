@@ -1,709 +1,425 @@
 import * as THREE from '../vendor/three.module.min.js';
-import { CELL, CUBE, DIR_VEC, VIEW } from './constants.js';
+import { quaternion } from './rotate.js';
 
-const _view = new THREE.Vector3(VIEW[0], VIEW[1], VIEW[2]).normalize();
-const _up = new THREE.Vector3(0, 1, 0);
-const _right = new THREE.Vector3();
-const _camUp = new THREE.Vector3();
-const _look = new THREE.Vector3();
+const DIRS = [
+  { x: 1, y: 0 },
+  { x: -1, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: -1 },
+];
+
+const _v = new THREE.Vector3();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+const _c = new THREE.Vector3();
 const _ndc = new THREE.Vector2();
-const _mat = new THREE.Matrix4();
 const _basis = new THREE.Matrix4();
-const _pos = new THREE.Vector3();
-const _x = new THREE.Vector3();
-const _y = new THREE.Vector3();
-const _z = new THREE.Vector3();
-const _q = new THREE.Quaternion();
-const _eulerDummy = new THREE.Object3D();
-const _color = new THREE.Color();
-const _red = new THREE.Color('#ff4d4d');
-const _local = new THREE.Vector3();
 
-function gridToWorld(x, y, z, S, out) {
-  const o = (S - 1) / 2;
-  out.set((x - o) * CELL, (y - o) * CELL, (z - o) * CELL);
+function cellToWorld(face, u, v, lift, out) {
+  const fu = (u + 0.5) / face.gw;
+  const fv = (v + 0.5) / face.gh;
+  out.set(
+    face.ox + face.u[0] * fu * face.su + face.v[0] * fv * face.sv + face.n[0] * lift,
+    face.oy + face.u[1] * fu * face.su + face.v[1] * fv * face.sv + face.n[1] * lift,
+    face.oz + face.u[2] * fu * face.su + face.v[2] * fv * face.sv + face.n[2] * lift
+  );
   return out;
 }
 
-function makeArrowTexture() {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, 256, 256);
-  function path() {
-    g.beginPath();
-    g.moveTo(46, 128 - 20);
-    g.lineTo(132, 128 - 20);
-    g.lineTo(132, 128 - 54);
-    g.lineTo(214, 128);
-    g.lineTo(132, 128 + 54);
-    g.lineTo(132, 128 + 20);
-    g.lineTo(46, 128 + 20);
-    g.closePath();
+function drawArrow(ctx, arrow, gw, gh, w, h) {
+  const sx = w / gw;
+  const sy = h / gh;
+  const pt = (c) => ({ x: (c.u + 0.5) * sx, y: h - (c.v + 0.5) * sy });
+  const d = DIRS[arrow.dir];
+  ctx.beginPath();
+  const p0 = pt(arrow.cells[0]);
+  ctx.moveTo(p0.x, p0.y);
+  for (let i = 1; i < arrow.cells.length; i++) {
+    const p = pt(arrow.cells[i]);
+    ctx.lineTo(p.x, p.y);
   }
-  path();
-  g.strokeStyle = 'rgba(255,255,255,0.96)';
-  g.lineWidth = 26;
-  g.lineJoin = 'round';
-  g.stroke();
-  path();
-  g.fillStyle = '#1c1917';
-  g.fill();
-  path();
-  g.strokeStyle = 'rgba(255,255,255,0.92)';
-  g.lineWidth = 7;
-  g.stroke();
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
+  const head = pt(arrow.cells[arrow.cells.length - 1]);
+  return { head, d, sx, sy };
 }
 
-function bevelMaterial() {
-  const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  mat.onBeforeCompile = (shader) => {
-    if (!shader.fragmentShader.includes('#include <color_fragment>')) return;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLp;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLp = position;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLp;')
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        {
-          vec3 ap = abs(vLp);
-          float halfE = ${CUBE / 2};
-          float dx = halfE - ap.x;
-          float dy = halfE - ap.y;
-          float dz = halfE - ap.z;
-          float edge = ap.x >= ap.y && ap.x >= ap.z ? min(dy, dz)
-            : ap.y >= ap.z ? min(dx, dz)
-            : min(dx, dy);
-          float bevel = smoothstep(0.0, 0.075, edge);
-          diffuseColor.rgb *= mix(0.74, 1.0, bevel);
-          diffuseColor.rgb *= mix(0.94, 1.05, clamp(vLp.y / halfE, -1.0, 1.0) * 0.5 + 0.5);
-        }`
-      );
-  };
-  return mat;
+function paintFace(canvas, face, arrows, skipId, hintId) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const list = [];
+  for (const a of arrows) {
+    if (a.face !== face.id || a.id === skipId || a.gone) continue;
+    list.push(a);
+  }
+  for (const a of list) {
+    drawArrow(ctx, a, face.gw, face.gh, w, h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = (w / face.gw) * 0.8;
+    ctx.stroke();
+  }
+  for (const a of list) {
+    const info = drawArrow(ctx, a, face.gw, face.gh, w, h);
+    ctx.strokeStyle = a.id === hintId ? '#2f6bff' : '#161616';
+    ctx.lineWidth = (w / face.gw) * 0.58;
+    ctx.stroke();
+    const len = info.sx * 0.62;
+    const wid = info.sx * 0.42;
+    const hx = info.d.x;
+    const hy = -info.d.y;
+    const px = -hy;
+    const py = hx;
+    ctx.beginPath();
+    ctx.moveTo(info.head.x + hx * len, info.head.y + hy * len);
+    ctx.lineTo(info.head.x - hx * len * 0.15 + px * wid, info.head.y - hy * len * 0.15 + py * wid);
+    ctx.lineTo(info.head.x - hx * len * 0.15 - px * wid, info.head.y - hy * len * 0.15 - py * wid);
+    ctx.closePath();
+    ctx.fillStyle = a.id === hintId ? '#2f6bff' : '#161616';
+    ctx.fill();
+  }
 }
 
 export class Stage {
   constructor(canvas) {
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(32, 1, 0.1, 80);
+    this.camera = new THREE.PerspectiveCamera(28, 1, 0.08, 80);
     this.raycaster = new THREE.Raycaster();
-    this.raycaster.params.Mesh = { threshold: 0 };
-
-    this.cluster = new THREE.Group();
-    this.scene.add(this.cluster);
-    this.spin = new THREE.Quaternion();
-
+    this.pivot = new THREE.Group();
+    this.scene.add(this.pivot);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xeef3f7, 1.25));
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    const dir = new THREE.DirectionalLight(0xffffff, 0.55);
+    dir.position.set(2.2, 5.4, 3.4);
+    this.scene.add(dir);
     this.zoom = 1;
     this.panX = 0;
     this.panY = 0;
-    this.distance = 8;
-    this.targetDist = 8;
-    this.insets = { top: 120, bottom: 100 };
+    this.dist = 8;
     this.intro = 1;
-    this.introDur = 0.5;
-    this.time = 0;
+    this.faceMeshes = [];
+    this.textures = [];
+    this.override = null;
+    this.spin = null;
 
-    const hemi = new THREE.HemisphereLight(0xfff8f2, 0xc5d4e0, 0.95);
-    this.scene.add(hemi);
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.28));
-    this.dir = new THREE.DirectionalLight(0xfffaf4, 1.25);
-    this.dir.position.set(5, 9, 4);
-    this.dir.castShadow = true;
-    this.dir.shadow.mapSize.set(1024, 1024);
-    this.dir.shadow.bias = -0.0004;
-    this.dir.shadow.normalBias = 0.03;
-    const cam = this.dir.shadow.camera;
-    cam.near = 1;
-    cam.far = 40;
-    cam.left = -10;
-    cam.right = 10;
-    cam.top = 10;
-    cam.bottom = -10;
-    this.scene.add(this.dir);
-
-    this.ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(40, 40),
-      new THREE.ShadowMaterial({ opacity: 0.22 })
+    const maxV = 80 * 2;
+    this.ribbonGeo = new THREE.BufferGeometry();
+    this.ribbonPos = new Float32Array(maxV * 3);
+    this.ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this.ribbonPos, 3));
+    this.ribbonGeo.setDrawRange(0, 0);
+    this.ribbon = new THREE.Mesh(
+      this.ribbonGeo,
+      new THREE.MeshBasicMaterial({ color: 0x2f6bff, side: THREE.DoubleSide, depthWrite: false })
     );
-    this.ground.rotation.x = -Math.PI / 2;
-    this.ground.position.y = -2;
-    this.ground.receiveShadow = true;
-    this.scene.add(this.ground);
-
-    this.arrowTex = makeArrowTexture();
-    this.drifters = [];
-    const gem = new THREE.IcosahedronGeometry(1, 1);
-    for (let i = 0; i < 5; i++) {
-      const mesh = new THREE.Mesh(
-        gem,
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false })
-      );
-      mesh.raycast = () => {};
-      mesh.userData.phase = i * 1.7;
-      mesh.userData.radius = 6.5 + (i % 3) * 1.4;
-      mesh.scale.setScalar(0.7 + (i % 3) * 0.45);
-      this.scene.add(mesh);
-      this.drifters.push(mesh);
-    }
-
-    this.highlight = new THREE.Mesh(
-      new THREE.PlaneGeometry(CUBE * 0.98, CUBE * 0.98),
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.42,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      })
+    this.ribbon.frustumCulled = false;
+    this.ribbon.renderOrder = 3;
+    this.pivot.add(this.ribbon);
+    this.halo = new THREE.Mesh(
+      this.ribbonGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false })
     );
-    this.highlight.visible = false;
-    this.highlight.raycast = () => {};
-    this.cluster.add(this.highlight);
-
-    this.trail = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })
-    );
-    this.trail.visible = false;
-    this.trail.raycast = () => {};
-    this.cluster.add(this.trail);
-
-    const sparkCount = 16;
-    this.sparkPos = new Float32Array(sparkCount * 3);
-    this.sparkVel = new Float32Array(sparkCount * 3);
-    const sparkGeo = new THREE.BufferGeometry();
-    sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPos, 3));
-    this.sparks = new THREE.Points(
-      sparkGeo,
-      new THREE.PointsMaterial({
-        color: 0xfff8ef,
-        size: 0.14,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        sizeAttenuation: true,
-      })
-    );
-    this.sparks.frustumCulled = false;
-    this.sparks.raycast = () => {};
-    this.cluster.add(this.sparks);
-    this.sparkLife = 0;
-
-    this.puzzle = null;
-    this.baseColors = null;
-    this.cubes = null;
-    this.arrows = null;
-    this.arrowMeta = [];
-    this.hidden = null;
-    this.offset = null;
-    this.flash = null;
-    this.pop = null;
-
+    this.halo.frustumCulled = false;
+    this.halo.renderOrder = 2;
+    this.halo.visible = false;
+    this.ribbon.visible = false;
     this.resize();
   }
 
-  setInsets(top, bottom) {
-    this.insets.top = top;
-    this.insets.bottom = bottom;
-  }
-
-  setPalette(pal) {
-    this.palette = pal;
-    const root = document.documentElement;
-    root.style.setProperty('--sky-top', pal.skyTop);
-    root.style.setProperty('--sky-bottom', pal.skyBottom);
-    root.style.setProperty('--blob', pal.blob);
-    root.style.setProperty('--accent', pal.accent);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', pal.skyTop);
-    for (const d of this.drifters) d.material.color.set(pal.drift);
-    if (this.highlight) this.highlight.material.color.set(pal.accent);
-  }
-
-  clearLevel() {
-    if (this.cubes) {
-      this.cluster.remove(this.cubes);
-      this.cubes.geometry.dispose();
-      this.cubes.material.dispose();
-      this.cubes = null;
+  clear() {
+    for (const m of this.faceMeshes) {
+      this.pivot.remove(m);
+      m.geometry.dispose();
+      if (m.material.map) m.material.map.dispose();
+      m.material.dispose();
     }
-    if (this.arrows) {
-      this.cluster.remove(this.arrows);
-      this.arrows.geometry.dispose();
-      this.arrows.material.dispose();
-      this.arrows = null;
+    for (const t of this.textures) t.dispose();
+    this.faceMeshes = [];
+    this.textures = [];
+    this.white = [];
+    for (const m of this.whiteMeshes || []) {
+      this.pivot.remove(m);
+      m.geometry.dispose();
     }
-    this.arrowMeta = [];
-    this.highlight.visible = false;
-    this.trail.visible = false;
-    this.sparkLife = 0;
+    this.whiteMeshes = [];
   }
 
   load(puzzle) {
-    this.clearLevel();
+    this.clear();
     this.puzzle = puzzle;
-    const n = puzzle.blocks.length;
-    const S = puzzle.size;
-    this.hidden = new Uint8Array(n);
-    this.offset = new Float32Array(n * 3);
-    this.flash = new Float32Array(n);
-    this.pop = new Float32Array(n);
-    this.baseColors = new Array(n);
-
-    const geo = new THREE.BoxGeometry(CUBE, CUBE, CUBE);
-    const mat = bevelMaterial();
-    const cubes = new THREE.InstancedMesh(geo, mat, n);
-    cubes.castShadow = true;
-    cubes.receiveShadow = true;
-    cubes.frustumCulled = false;
-    cubes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    const colA = new THREE.Color(this.palette.a);
-    const colB = new THREE.Color(this.palette.b);
-    const occ = puzzleOcc(puzzle);
-    for (let i = 0; i < n; i++) {
-      const b = puzzle.blocks[i];
-      const color = ((b.x + b.y + b.z) & 1 ? colA : colB).clone();
-      let neigh = 0;
-      for (let d = 0; d < 6; d++) {
-        const v = DIR_VEC[d];
-        const x = b.x + v[0];
-        const y = b.y + v[1];
-        const z = b.z + v[2];
-        if (x < 0 || y < 0 || z < 0 || x >= S || y >= S || z >= S) continue;
-        if (occ[x + S * (y + S * z)]) neigh++;
-      }
-      color.multiplyScalar(1 - neigh * 0.04);
-      color.lerp(new THREE.Color('#ffffff'), (b.y / Math.max(1, S - 1)) * 0.07);
-      this.baseColors[i] = color;
-      cubes.setColorAt(i, color);
-    }
-    this.cubes = cubes;
-    this.cluster.add(cubes);
-
-    let arrowCount = 0;
-    for (const b of puzzle.blocks) arrowCount += b.arrows.length;
-    const plane = new THREE.PlaneGeometry(1, 1);
-    const aOpen = new Float32Array(Math.max(1, arrowCount));
-    plane.setAttribute('aOpen', new THREE.InstancedBufferAttribute(aOpen, 1));
-    const arrowMat = new THREE.MeshBasicMaterial({
-      map: this.arrowTex,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    arrowMat.onBeforeCompile = (shader) => {
-      if (!shader.fragmentShader.includes('#include <color_fragment>')) return;
-      shader.uniforms.uTime = { value: 0 };
-      this.arrowTime = shader.uniforms.uTime;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aOpen;\nvarying float vOpen;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOpen = aOpen;');
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vOpen;\nuniform float uTime;')
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          diffuseColor.rgb += vec3(vOpen * (0.12 + 0.1 * sin(uTime * 2.8)));`
-        );
-    };
-    const arrows = new THREE.InstancedMesh(plane, arrowMat, Math.max(1, arrowCount));
-    arrows.frustumCulled = false;
-    arrows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    arrows.raycast = () => {};
-    this.arrows = arrows;
-    this.arrowOpen = aOpen;
-    this.cluster.add(arrows);
-
-    let ai = 0;
-    for (let ci = 0; ci < n; ci++) {
-      for (const a of puzzle.blocks[ci].arrows) {
-        this.arrowMeta.push({ ci, faceId: a.faceId, dirId: a.dirId, index: ai });
-        ai++;
-      }
-    }
-
     this.intro = 1;
-    this.zoom = 1;
-    this.panX = 0;
-    this.panY = 0;
-    this.sync(true);
-    this.distance = this.desiredDistance();
-    this.targetDist = this.distance;
-    this.updateCamera();
-  }
+    this.override = null;
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0 });
+    this.whiteMat = whiteMat;
+    for (const face of puzzle.faces) {
+      const plane = new THREE.PlaneGeometry(face.su, face.sv);
+      plane.translate(face.su / 2, face.sv / 2, 0);
+      const mesh = new THREE.Mesh(plane, whiteMat);
+      _basis.makeBasis(
+        new THREE.Vector3(face.u[0], face.u[1], face.u[2]),
+        new THREE.Vector3(face.v[0], face.v[1], face.v[2]),
+        new THREE.Vector3(face.n[0], face.n[1], face.n[2])
+      );
+      _basis.setPosition(face.ox, face.oy, face.oz);
+      mesh.matrix.copy(_basis);
+      mesh.matrixAutoUpdate = false;
+      mesh.userData.face = face.id;
+      this.pivot.add(mesh);
+      this.whiteMeshes.push(mesh);
 
-  hide(ci) {
-    this.hidden[ci] = 1;
-    this.offset[ci * 3] = 0;
-    this.offset[ci * 3 + 1] = 0;
-    this.offset[ci * 3 + 2] = 0;
-    this.flash[ci] = 0;
-  }
-
-  setOffset(ci, x, y, z) {
-    this.offset[ci * 3] = x;
-    this.offset[ci * 3 + 1] = y;
-    this.offset[ci * 3 + 2] = z;
-  }
-
-  setFlash(ci, v) {
-    this.flash[ci] = v;
-  }
-
-  setPop(ci, v) {
-    this.pop[ci] = v;
-  }
-
-  setHot(hotSet) {
-    if (!this.arrowOpen) return;
-    for (const a of this.arrowMeta) {
-      const on = !this.hidden[a.ci] && hotSet.has(a.ci + ':' + a.dirId);
-      this.arrowOpen[a.index] = on ? 1 : 0;
+      const px = Math.max(48, Math.min(64, Math.floor(960 / Math.max(face.gw, face.gh))));
+      const canvas = document.createElement('canvas');
+      canvas.width = face.gw * px;
+      canvas.height = face.gh * px;
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 4;
+      map.generateMipmaps = false;
+      map.minFilter = THREE.LinearFilter;
+      map.magFilter = THREE.LinearFilter;
+      const decalGeo = new THREE.PlaneGeometry(face.su - 0.03, face.sv - 0.03);
+      decalGeo.translate(face.su / 2, face.sv / 2, 0);
+      const decal = new THREE.Mesh(
+        decalGeo,
+        new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+      );
+      const lift = _basis.clone();
+      lift.elements[12] += face.n[0] * 0.012;
+      lift.elements[13] += face.n[1] * 0.012;
+      lift.elements[14] += face.n[2] * 0.012;
+      decal.matrix.copy(lift);
+      decal.matrixAutoUpdate = false;
+      decal.userData.face = face.id;
+      decal.userData.canvas = canvas;
+      decal.renderOrder = 1;
+      this.pivot.add(decal);
+      this.faceMeshes.push(decal);
+      this.textures.push(map);
     }
-    const attr = this.arrows.geometry.getAttribute('aOpen');
-    attr.needsUpdate = true;
+    this.redraw();
+    this.dist = this.desiredDist();
   }
 
-  sync() {
-    if (!this.cubes || !this.puzzle) return;
-    const blocks = this.puzzle.blocks;
-    const S = this.puzzle.size;
-    const n = blocks.length;
-    for (let i = 0; i < n; i++) {
-      const b = blocks[i];
-      gridToWorld(b.x, b.y, b.z, S, _pos);
-      _pos.x += this.offset[i * 3];
-      _pos.y += this.offset[i * 3 + 1];
-      _pos.z += this.offset[i * 3 + 2];
-      const pop = this.pop[i];
-      const sc = this.hidden[i] ? 0 : 1 + (pop > 0 ? Math.sin(pop * Math.PI) * 0.07 : 0);
-      _eulerDummy.position.copy(_pos);
-      _eulerDummy.rotation.set(0, 0, 0);
-      _eulerDummy.scale.setScalar(sc);
-      _eulerDummy.updateMatrix();
-      this.cubes.setMatrixAt(i, _eulerDummy.matrix);
-      if (this.flash[i] > 0) {
-        _color.copy(this.baseColors[i]).lerp(_red, Math.min(1, this.flash[i]));
-      } else {
-        _color.copy(this.baseColors[i]);
+  redraw(skipId = -1, hintId = -1) {
+    if (!this.puzzle) return;
+    for (const mesh of this.faceMeshes) {
+      const face = this.puzzle.faces[mesh.userData.face];
+      paintFace(mesh.userData.canvas, face, this.puzzle.arrows, skipId, hintId);
+      mesh.material.map.needsUpdate = true;
+    }
+  }
+
+  minCell() {
+    let m = 1;
+    for (const f of this.puzzle.faces) m = Math.min(m, f.su / f.gw, f.sv / f.gh);
+    return m;
+  }
+
+  radius() {
+    let r = 0.6;
+    if (!this.puzzle) return r;
+    for (const f of this.puzzle.faces) {
+      for (const u of [0, f.su]) {
+        for (const v of [0, f.sv]) {
+          const x = f.ox + f.u[0] * u + f.v[0] * v;
+          const y = f.oy + f.u[1] * u + f.v[1] * v;
+          const z = f.oz + f.u[2] * u + f.v[2] * v;
+          r = Math.max(r, Math.hypot(x, y, z));
+        }
       }
-      this.cubes.setColorAt(i, _color);
     }
-    this.cubes.instanceMatrix.needsUpdate = true;
-    if (this.cubes.instanceColor) this.cubes.instanceColor.needsUpdate = true;
-
-    for (const a of this.arrowMeta) {
-      const b = blocks[a.ci];
-      gridToWorld(b.x, b.y, b.z, S, _pos);
-      _pos.x += this.offset[a.ci * 3];
-      _pos.y += this.offset[a.ci * 3 + 1];
-      _pos.z += this.offset[a.ci * 3 + 2];
-      _z.set(DIR_VEC[a.faceId][0], DIR_VEC[a.faceId][1], DIR_VEC[a.faceId][2]);
-      _x.set(DIR_VEC[a.dirId][0], DIR_VEC[a.dirId][1], DIR_VEC[a.dirId][2]);
-      _y.crossVectors(_z, _x);
-      if (_y.lengthSq() < 1e-8) _y.set(0, 1, 0);
-      else _y.normalize();
-      _basis.makeBasis(_x, _y, _z);
-      const lift = CUBE / 2 + 0.018;
-      _pos.addScaledVector(_z, lift);
-      _eulerDummy.position.copy(_pos);
-      _eulerDummy.quaternion.setFromRotationMatrix(_basis);
-      const s = this.hidden[a.ci] ? 0.0001 : 0.74;
-      _eulerDummy.scale.set(s, s, 1);
-      _eulerDummy.updateMatrix();
-      this.arrows.setMatrixAt(a.index, _eulerDummy.matrix);
-    }
-    this.arrows.instanceMatrix.needsUpdate = true;
-
-    const k = this.intro < 1 ? smooth(1 - this.intro) : 1;
-    this.cluster.scale.setScalar(0.86 + 0.14 * k);
+    return r;
   }
 
-  highlightFace(ci, faceId) {
-    if (!this.puzzle || this.hidden[ci]) {
-      this.highlight.visible = false;
+  desiredDist() {
+    const h = this.canvas.clientHeight || 844;
+    const w = this.canvas.clientWidth || 390;
+    const fov = (this.camera.fov * Math.PI) / 180;
+    const tanV = Math.tan(fov / 2);
+    const tanH = tanV * (w / h);
+    const cell = this.minCell();
+    const dist30 = (cell * h) / (30 * 2 * tanV);
+    const radius = this.radius() * 1.08;
+    const distFit = Math.max(radius / tanV, radius / tanH);
+    return Math.min(distFit, dist30) * 0.84;
+  }
+
+  applySpin(spin) {
+    this.spin = spin;
+    if (this.override) {
+      this.pivot.quaternion.copy(this.override);
       return;
     }
-    const b = this.puzzle.blocks[ci];
-    gridToWorld(b.x, b.y, b.z, this.puzzle.size, _pos);
-    _pos.x += this.offset[ci * 3];
-    _pos.y += this.offset[ci * 3 + 1];
-    _pos.z += this.offset[ci * 3 + 2];
-    _z.set(DIR_VEC[faceId][0], DIR_VEC[faceId][1], DIR_VEC[faceId][2]);
-    _pos.addScaledVector(_z, CUBE / 2 + 0.03);
-    this.highlight.position.copy(_pos);
-    _q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _z);
-    this.highlight.quaternion.copy(_q);
-    this.highlight.visible = true;
+    const q = quaternion(spin);
+    this.pivot.quaternion.set(q.x, q.y, q.z, q.w);
   }
 
-  clearHighlight() {
-    this.highlight.visible = false;
+  orientFace(face) {
+    const n = new THREE.Vector3(face.n[0], face.n[1], face.n[2]);
+    this.override = new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, 1));
+    this.pivot.quaternion.copy(this.override);
+    this.pivot.updateMatrixWorld(true);
   }
 
-  setTrail(ax, ay, az, bx, by, bz, color, opacity) {
-    if (opacity <= 0.01) {
-      this.trail.visible = false;
-      return;
-    }
-    _pos.set(bx - ax, by - ay, bz - az);
-    const len = Math.max(0.05, _pos.length());
-    this.trail.visible = true;
-    this.trail.position.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
-    this.trail.scale.set(0.28, 0.28, len);
-    _q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _pos.normalize());
-    this.trail.quaternion.copy(_q);
-    this.trail.material.color.set(color);
-    this.trail.material.opacity = opacity;
+  clearOrient() {
+    this.override = null;
   }
 
-  burst(x, y, z) {
-    for (let i = 0; i < 16; i++) {
-      this.sparkPos[i * 3] = x;
-      this.sparkPos[i * 3 + 1] = y;
-      this.sparkPos[i * 3 + 2] = z;
-      const a = Math.random() * Math.PI * 2;
-      const e = Math.random() * Math.PI - Math.PI / 2;
-      const sp = 0.8 + Math.random() * 1.6;
-      this.sparkVel[i * 3] = Math.cos(a) * Math.cos(e) * sp;
-      this.sparkVel[i * 3 + 1] = Math.sin(e) * sp * 0.8 + 0.4;
-      this.sparkVel[i * 3 + 2] = Math.sin(a) * Math.cos(e) * sp;
-    }
-    this.sparks.geometry.attributes.position.needsUpdate = true;
-    this.sparkLife = 1;
-    this.sparks.material.opacity = 1;
+  updateCamera() {
+    const h = this.canvas.clientHeight || 844;
+    const fov = (this.camera.fov * Math.PI) / 180;
+    let dist = this.desiredDist() / this.zoom;
+    const cell = this.puzzle ? this.minCell() : 0.2;
+    const dClose = (cell * h) / (72 * 2 * Math.tan(fov / 2));
+    const dFar = (cell * h) / (26 * 2 * Math.tan(fov / 2));
+    dist = Math.max(dClose, Math.min(dFar, dist));
+    this.dist = dist;
+    this.camera.position.set(this.panX, this.panY + 0.35, dist);
+    this.camera.lookAt(this.panX, this.panY - 0.05, 0);
+    this.camera.updateMatrixWorld(true);
   }
 
-  rotate(dx, dy) {
-    _q.setFromAxisAngle(_up, -dx * 0.008);
-    this.spin.premultiply(_q);
-    _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    _q.setFromAxisAngle(_right, -dy * 0.008);
-    this.spin.premultiply(_q);
-    this.cluster.quaternion.copy(this.spin);
-  }
-
-  orientFace(faceId) {
-    _z.set(DIR_VEC[faceId][0], DIR_VEC[faceId][1], DIR_VEC[faceId][2]);
-    _q.setFromUnitVectors(_z, _view);
-    this.spin.copy(_q);
-    this.cluster.quaternion.copy(this.spin);
-    this.cluster.updateMatrixWorld(true);
-  }
-
-  addZoom(factor) {
-    this.zoom = Math.max(0.55, Math.min(2.4, this.zoom * factor));
+  addZoom(f) {
+    this.zoom = Math.max(0.65, Math.min(2.3, this.zoom * f));
   }
 
   pan(dx, dy) {
     const h = this.canvas.clientHeight || 1;
-    const visible = 2 * this.distance * Math.tan((this.camera.fov * Math.PI) / 360);
+    const fov = (this.camera.fov * Math.PI) / 180;
+    const visible = 2 * this.dist * Math.tan(fov / 2);
     const scale = visible / h;
     this.panX -= dx * scale;
     this.panY += dy * scale;
   }
 
-  desiredDistance() {
-    const h = this.canvas.clientHeight || 844;
-    const w = this.canvas.clientWidth || 390;
-    const fov = (this.camera.fov * Math.PI) / 180;
-    const usableH = Math.max(180, h - this.insets.top - this.insets.bottom);
-    const usableFrac = Math.min(1, usableH / h);
-    let radius = CELL * 1.4;
-    if (this.puzzle) {
-      const S = this.puzzle.size;
-      const blocks = this.puzzle.blocks;
-      for (let i = 0; i < blocks.length; i++) {
-        if (this.hidden && this.hidden[i]) continue;
-        gridToWorld(blocks[i].x, blocks[i].y, blocks[i].z, S, _pos);
-        radius = Math.max(radius, _pos.length() + CELL * 0.75);
-      }
-    }
-    const distV = radius / (Math.tan(fov / 2) * usableFrac * 0.9);
-    const hFov = 2 * Math.atan(Math.tan(fov / 2) * (w / h));
-    const distH = radius / Math.tan(hFov / 2);
-    const fit = Math.max(distV, distH);
-    // Face-on size. A 3/4 view foreshortens faces, so the floor sits above 44
-    // and the faces you can actually tap stay around that thumb target.
-    const distFace = (CUBE * h) / (60 * 2 * Math.tan(fov / 2));
-    return Math.min(fit, distFace);
-  }
-
-  updateCamera() {
-    const h = this.canvas.clientHeight || 1;
-    const fov = (this.camera.fov * Math.PI) / 180;
-    const base = this.desiredDistance();
-    let dist = base / this.zoom;
-    const dClose = (CUBE * h) / (160 * 2 * Math.tan(fov / 2));
-    const dFar = (CUBE * h) / (46 * 2 * Math.tan(fov / 2));
-    dist = Math.max(dClose, Math.min(dFar, dist));
-    this.targetDist = dist;
-    this.distance += (this.targetDist - this.distance) * 0.12;
-    if (Math.abs(this.targetDist - this.distance) < 0.01) this.distance = this.targetDist;
-
-    _right.crossVectors(_view, _up).normalize();
-    _camUp.crossVectors(_right, _view).normalize();
-    const usableH = Math.max(180, h - this.insets.top - this.insets.bottom);
-    const usableCenter = this.insets.top + usableH / 2;
-    const visibleH = 2 * this.distance * Math.tan(fov / 2);
-    const targetY = ((usableCenter - h / 2) / h) * visibleH;
-    _look.copy(_right).multiplyScalar(this.panX).addScaledVector(_camUp, this.panY + targetY);
-    this.camera.position.copy(_view).multiplyScalar(this.distance).add(_look);
-    this.camera.lookAt(_look);
+  projectCell(face, u, v) {
+    cellToWorld(face, u, v, 0.02, _v);
+    this.pivot.updateMatrixWorld(true);
+    _v.applyMatrix4(this.pivot.matrixWorld);
     this.camera.updateMatrixWorld(true);
-
-    const groundY = -((this.puzzle ? this.puzzle.size : 4) * CELL) / 2 - 0.35;
-    this.ground.position.y = groundY;
-  }
-
-  measureCube() {
-    this.snapCamera();
-    this.cluster.updateMatrixWorld(true);
-    const right = new THREE.Vector3().crossVectors(_view, _up).normalize();
-    const a = new THREE.Vector3(0, 0, 0).applyMatrix4(this.cluster.matrixWorld);
-    const b = right.multiplyScalar(CUBE).applyMatrix4(this.cluster.matrixWorld);
-    a.project(this.camera);
-    b.project(this.camera);
-    const rect = this.canvas.getBoundingClientRect();
-    const dx = (a.x - b.x) * 0.5 * rect.width;
-    const dy = (a.y - b.y) * 0.5 * rect.height;
-    return Math.hypot(dx, dy);
-  }
-
-  snapCamera() {
-    this.distance = this.desiredDistance() / this.zoom;
-    this.targetDist = this.distance;
-    this.updateCamera();
-  }
-
-  project(ci, faceId) {
-    const b = this.puzzle.blocks[ci];
-    gridToWorld(b.x, b.y, b.z, this.puzzle.size, _pos);
-    _z.set(DIR_VEC[faceId][0], DIR_VEC[faceId][1], DIR_VEC[faceId][2]);
-    _pos.addScaledVector(_z, CUBE / 2);
-    this.cluster.updateMatrixWorld(true);
-    _pos.applyMatrix4(this.cluster.matrixWorld);
-    this.camera.updateMatrixWorld(true);
-    _pos.project(this.camera);
+    _v.project(this.camera);
     const rect = this.canvas.getBoundingClientRect();
     return {
-      x: (_pos.x * 0.5 + 0.5) * rect.width + rect.left,
-      y: (-_pos.y * 0.5 + 0.5) * rect.height + rect.top,
+      x: (_v.x * 0.5 + 0.5) * rect.width + rect.left,
+      y: (-_v.y * 0.5 + 0.5) * rect.height + rect.top,
     };
   }
 
-  raycast(clientX, clientY) {
-    if (!this.cubes) return null;
+  projectObjectPoint(x, y, z) {
+    _v.set(x, y, z);
+    this.pivot.updateMatrixWorld(true);
+    _v.applyMatrix4(this.pivot.matrixWorld);
+    _v.project(this.camera);
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: (_v.x * 0.5 + 0.5) * rect.width + rect.left,
+      y: (-_v.y * 0.5 + 0.5) * rect.height + rect.top,
+    };
+  }
+
+  pick(clientX, clientY, arrows) {
+    if (!this.faceMeshes.length) return null;
     const rect = this.canvas.getBoundingClientRect();
     _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_ndc, this.camera);
-    const hits = this.raycaster.intersectObject(this.cubes, false);
-    let hit = null;
-    for (let i = 0; i < hits.length; i++) {
-      if (hits[i].instanceId == null) continue;
-      if (this.hidden[hits[i].instanceId]) continue;
-      hit = hits[i];
-      break;
+    const hits = this.raycaster.intersectObjects(this.faceMeshes, false);
+    if (!hits.length) return null;
+    const hit = hits[0];
+    const faceId = hit.object.userData.face;
+    const face = this.puzzle.faces[faceId];
+    const cu = hit.uv.x * face.gw - 0.5;
+    const cv = hit.uv.y * face.gh - 0.5;
+    let best = null;
+    let bestD = 0.85;
+    for (const a of arrows) {
+      if (a.face !== faceId || a.gone) continue;
+      for (let i = 0; i < a.cells.length - 1; i++) {
+        const ax = a.cells[i].u;
+        const ay = a.cells[i].v;
+        const bx = a.cells[i + 1].u;
+        const by = a.cells[i + 1].v;
+        const d = segDist(cu, cv, ax, ay, bx, by);
+        if (d < bestD) {
+          bestD = d;
+          best = a;
+        }
+      }
+      const h = a.cells[a.cells.length - 1];
+      const dd = Math.hypot(cu - h.u, cv - h.v);
+      if (dd < bestD) {
+        bestD = dd;
+        best = a;
+      }
     }
-    if (!hit) return null;
-    const n = hit.face.normal;
-    let faceId = 0;
-    const ax = Math.abs(n.x);
-    const ay = Math.abs(n.y);
-    const az = Math.abs(n.z);
-    if (ax >= ay && ax >= az) faceId = n.x >= 0 ? 0 : 1;
-    else if (ay >= ax && ay >= az) faceId = n.y >= 0 ? 2 : 3;
-    else faceId = n.z >= 0 ? 4 : 5;
-
-    this.cubes.getMatrixAt(hit.instanceId, _mat);
-    const invWorld = this.cubes.matrixWorld.clone().invert();
-    _local.copy(hit.point).applyMatrix4(invWorld).applyMatrix4(_mat.clone().invert());
-    let u;
-    let v;
-    if (faceId <= 1) {
-      u = _local.y;
-      v = _local.z;
-    } else if (faceId <= 3) {
-      u = _local.x;
-      v = _local.z;
-    } else {
-      u = _local.x;
-      v = _local.y;
-    }
-    const edge = CUBE / 2 - Math.max(Math.abs(u), Math.abs(v));
-    return { ci: hit.instanceId, faceId, nearEdge: edge < 0.14 };
+    return best;
   }
 
-  faceDotCamera(faceId) {
-    _z.set(DIR_VEC[faceId][0], DIR_VEC[faceId][1], DIR_VEC[faceId][2]);
-    _z.applyQuaternion(this.cluster.quaternion);
-    return _z.dot(_view);
+  cellPixels() {
+    const cell = this.minCell();
+    const p = this.projectObjectPoint(0, 0, 0);
+    const q = this.projectObjectPoint(cell, 0, 0);
+    return Math.hypot(p.x - q.x, p.y - q.y);
   }
 
-  worldOf(ci) {
-    const b = this.puzzle.blocks[ci];
-    gridToWorld(b.x, b.y, b.z, this.puzzle.size, _pos);
-    _pos.x += this.offset[ci * 3];
-    _pos.y += this.offset[ci * 3 + 1];
-    _pos.z += this.offset[ci * 3 + 2];
-    return _pos.clone();
+  showRibbon(points, color) {
+    if (!points || points.length < 2) {
+      this.ribbon.visible = false;
+      this.halo.visible = false;
+      return;
+    }
+    const nrm = new THREE.Vector3(points.normal[0], points.normal[1], points.normal[2]);
+    const hw = points.half * 0.58;
+    const hw2 = points.half * 0.8;
+    const count = Math.min(points.length, 80);
+    const pos = this.ribbonPos;
+    // Colored ribbon uses the first half of the buffer? We only have one geo shared.
+    // Draw the colored strip; halo is skipped to avoid fighting the same buffer.
+    for (let i = 0; i < count; i++) {
+      const prev = points[Math.max(0, i - 1)];
+      const next = points[Math.min(count - 1, i + 1)];
+      _a.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+      if (_a.lengthSq() < 1e-8) _a.set(1, 0, 0);
+      _b.crossVectors(_a, nrm);
+      if (_b.lengthSq() < 1e-8) _b.set(0, 1, 0);
+      _b.normalize();
+      const p = points[i];
+      pos[i * 6] = p.x - _b.x * hw;
+      pos[i * 6 + 1] = p.y - _b.y * hw;
+      pos[i * 6 + 2] = p.z - _b.z * hw;
+      pos[i * 6 + 3] = p.x + _b.x * hw;
+      pos[i * 6 + 4] = p.y + _b.y * hw;
+      pos[i * 6 + 5] = p.z + _b.z * hw;
+    }
+    this.ribbonGeo.attributes.position.needsUpdate = true;
+    this.ribbonGeo.setDrawRange(0, count * 2);
+    this.ribbonGeo.computeBoundingSphere();
+    const index = [];
+    for (let i = 0; i < count - 1; i++) {
+      const o = i * 2;
+      index.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
+    }
+    this.ribbonGeo.setIndex(index);
+    this.ribbon.material.color.set(color);
+    this.ribbon.visible = true;
+    this.halo.visible = false;
+    void hw2;
+  }
+
+  hideRibbon() {
+    this.ribbon.visible = false;
   }
 
   tick(dt) {
-    this.time += dt;
-    if (this.arrowTime) this.arrowTime.value = this.time;
-    if (this.intro > 0) {
-      this.intro = Math.max(0, this.intro - dt / (this.introDur || 0.5));
-    }
-    if (this.sparkLife > 0) {
-      this.sparkLife = Math.max(0, this.sparkLife - dt / 0.45);
-      for (let i = 0; i < 16; i++) {
-        this.sparkPos[i * 3] += this.sparkVel[i * 3] * dt;
-        this.sparkPos[i * 3 + 1] += this.sparkVel[i * 3 + 1] * dt;
-        this.sparkPos[i * 3 + 2] += this.sparkVel[i * 3 + 2] * dt;
-        this.sparkVel[i * 3 + 1] -= dt * 1.4;
-      }
-      this.sparks.geometry.attributes.position.needsUpdate = true;
-      this.sparks.material.opacity = this.sparkLife;
-    }
-    for (let i = 0; i < this.drifters.length; i++) {
-      const d = this.drifters[i];
-      const a = this.time * 0.12 + d.userData.phase;
-      const r = d.userData.radius;
-      d.position.set(Math.cos(a) * r, Math.sin(a * 0.7) * 1.4 + 0.4, Math.sin(a) * r - 2);
-      d.rotation.y += dt * 0.15;
-      d.rotation.x += dt * 0.05;
-    }
+    if (this.intro > 0) this.intro = Math.max(0, this.intro - dt / 0.5);
+    const k = this.intro > 0 ? 1 - this.intro : 1;
+    const s = 0.9 + 0.1 * (k * k * (3 - 2 * k));
+    this.pivot.scale.setScalar(s);
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
@@ -718,13 +434,75 @@ export class Stage {
   }
 }
 
-function puzzleOcc(puzzle) {
-  const S = puzzle.size;
-  const occ = new Uint8Array(S * S * S);
-  for (const b of puzzle.blocks) occ[b.x + S * (b.y + S * b.z)] = 1;
-  return occ;
+function segDist(px, py, ax, ay, bx, by) {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const l2 = abx * abx + aby * aby;
+  let t = l2 ? ((px - ax) * abx + (py - ay) * aby) / l2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const dx = ax + abx * t - px;
+  const dy = ay + aby * t - py;
+  return Math.hypot(dx, dy);
 }
 
-function smooth(t) {
-  return t * t * (3 - 2 * t);
+export function buildSnakePoints(face, arrow, shift, samples) {
+  const pts = [];
+  for (const c of arrow.cells) {
+    const p = { x: 0, y: 0, z: 0 };
+    cellToWorld(face, c.u, c.v, 0.03, _c);
+    pts.push({ x: _c.x, y: _c.y, z: _c.z });
+    void p;
+  }
+  const d = DIRS[arrow.dir];
+  const head = arrow.cells[arrow.cells.length - 1];
+  const extra = arrow.lane.length + arrow.cells.length + 4;
+  for (let i = 1; i <= extra; i++) {
+    const u = head.u + d.x * i;
+    const v = head.v + d.y * i;
+    const lift = 0.03 + Math.max(0, i - arrow.lane.length) * (face.su / face.gw) * 0.15;
+    cellToWorld(face, u, v, lift, _c);
+    pts.push({ x: _c.x, y: _c.y, z: _c.z });
+  }
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
+  }
+  const bodyLen = cum[arrow.cells.length - 1] || face.su / face.gw;
+  const start = Math.max(0, Math.min(cum[cum.length - 1] - bodyLen, shift));
+  const out = [];
+  const n = Math.max(2, samples);
+  for (let i = 0; i <= n; i++) {
+    const dist = start + (bodyLen * i) / n;
+    out.push(pointAlong(pts, cum, dist));
+  }
+  out.normal = face.n;
+  out.half = Math.min(face.su / face.gw, face.sv / face.gh);
+  out.bodyLen = bodyLen;
+  out.total = cum[cum.length - 1];
+  return out;
+}
+
+function pointAlong(pts, cum, dist) {
+  if (dist <= 0) return { x: pts[0].x, y: pts[0].y, z: pts[0].z };
+  const last = cum.length - 1;
+  if (dist >= cum[last]) return { x: pts[last].x, y: pts[last].y, z: pts[last].z };
+  let i = 1;
+  while (cum[i] < dist) i++;
+  const span = cum[i] - cum[i - 1] || 1;
+  const f = (dist - cum[i - 1]) / span;
+  return {
+    x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * f,
+    y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * f,
+    z: pts[i - 1].z + (pts[i].z - pts[i - 1].z) * f,
+  };
+}
+
+export function bodyLength(face, arrow) {
+  let n = 0;
+  for (let i = 1; i < arrow.cells.length; i++) {
+    cellToWorld(face, arrow.cells[i - 1].u, arrow.cells[i - 1].v, 0, _a);
+    cellToWorld(face, arrow.cells[i].u, arrow.cells[i].v, 0, _b);
+    n += _a.distanceTo(_b);
+  }
+  return Math.max(n, face.su / face.gw);
 }

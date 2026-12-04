@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <meta name="theme-color" content="#f8d2c2">
+  <meta name="theme-color" content="#d5e6f4">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Facet">
   <title>Facet</title>
   <link rel="manifest" href="./manifest.webmanifest">
@@ -15,39 +15,33 @@
   <link rel="stylesheet" href="./css/style.css">
 </head>
 <body>
-  <div class="sky" aria-hidden="true">
-    <span class="blob b1"></span>
-    <span class="blob b2"></span>
-    <span class="blob b3"></span>
-  </div>
   <canvas id="view"></canvas>
-  <header id="hud-top">
-    <div class="row">
-      <div id="level-label" class="pill">Level 1</div>
-      <div id="hearts" class="pill hearts" aria-label="Lives"></div>
-    </div>
-    <div class="row">
-      <div id="diff" class="seg" role="group" aria-label="Difficulty">
-        <button type="button" data-diff="easy" aria-pressed="true">Easy</button>
-        <button type="button" data-diff="medium" aria-pressed="false">Medium</button>
-        <button type="button" data-diff="hard" aria-pressed="false">Hard</button>
-      </div>
-      <div id="remain" class="pill remain">0 left</div>
+  <header id="hud">
+    <button type="button" id="btn-settings" class="icon" aria-label="Settings" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M5.8 5.8l1.6 1.6M16.6 16.6l1.6 1.6M18.2 5.8l-1.6 1.6M7.4 16.6l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+    <div id="count" aria-label="Arrows remaining">0</div>
+    <div class="level-block">
+      <div id="level-label">Level 1</div>
+      <div id="diff-label">Easy</div>
+      <div id="hearts" aria-label="Lives"></div>
     </div>
   </header>
+  <div id="tray" class="tray">
+    <div class="seg" role="group" aria-label="Difficulty">
+      <button type="button" data-diff="easy">Easy</button>
+      <button type="button" data-diff="medium">Medium</button>
+      <button type="button" data-diff="hard">Hard</button>
+    </div>
+    <div class="tray-row">
+      <button type="button" id="btn-sound" class="text" aria-pressed="true">Sound</button>
+      <button type="button" id="btn-restart" class="text">Restart</button>
+    </div>
+  </div>
+  <button type="button" id="btn-hint" class="hint" aria-label="Hint">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 3a6 6 0 0 0-3.2 11c.5.4.8 1 .8 1.6V17h5v-1.4c0-.6.3-1.2.8-1.6A6 6 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+  </button>
   <div id="toast" role="status" aria-live="polite"></div>
-  <footer id="hud-bot">
-    <button type="button" id="btn-restart" class="icon-btn" aria-label="Restart level">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a7 7 0 1 1-6.3 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5 4v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
-    <button type="button" id="btn-hint" class="icon-btn" aria-label="Hint">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 3a6 6 0 0 0-3.2 11c.5.4.8 1 .8 1.6V17h5v-1.4c0-.6.3-1.2.8-1.6A6 6 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-    </button>
-    <button type="button" id="btn-sound" class="icon-btn" aria-label="Sound on" aria-pressed="true">
-      <svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6M18.5 7a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M17 10l4 4M21 10l-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    </button>
-  </footer>
   <noscript><p class="noscript">Facet needs JavaScript.</p></noscript>
   <script type="module" src="./js/main.js"></script>
 </body>
