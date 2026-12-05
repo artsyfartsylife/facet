@@ -1,5 +1,5 @@
 import { generateLevel, occupancy, firstBlocker } from './generator.js';
-import { applyDrag, createSpin } from './rotate.js';
+import { applyDrag, createSpin, rotateVec, mul } from './rotate.js';
 import { Stage, COLORS, motionPolyline, rainbow } from './render.js';
 import { AXES } from './surface.js';
 import { Sfx } from './audio.js';
@@ -8,9 +8,40 @@ const SAVE = 'facet.save.v2';
 const TAP_SLOP = 10; // px a finger may wander and still count as a tap
 const PINCH_SLOP = 12;
 const LONG_MS = 380; // hold this long without moving to show an arrow's guide line
+const FREE_NOTE_SECONDS = 12; // this long with nothing cleared shows how many can move
 
 const HEART =
   '<svg viewBox="0 0 24 24" class="heart" aria-hidden="true"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"/></svg>';
+
+function slerp(a, b, t) {
+  let bx = b.x;
+  let by = b.y;
+  let bz = b.z;
+  let bw = b.w;
+  let d = a.x * bx + a.y * by + a.z * bz + a.w * bw;
+  if (d < 0) {
+    d = -d;
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+    bw = -bw;
+  }
+  let k0 = 1 - t;
+  let k1 = t;
+  if (d < 0.9995) {
+    const th = Math.acos(d);
+    const sn = Math.sin(th);
+    k0 = Math.sin((1 - t) * th) / sn;
+    k1 = Math.sin(t * th) / sn;
+  }
+  const q = { x: a.x * k0 + bx * k1, y: a.y * k0 + by * k1, z: a.z * k0 + bz * k1, w: a.w * k0 + bw * k1 };
+  const l = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  q.x /= l;
+  q.y /= l;
+  q.z /= l;
+  q.w /= l;
+  return q;
+}
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -37,7 +68,10 @@ export class Game {
     this.bumps = 0;
     this.fires = 0;
     this.hintId = -1;
-    this.hintLeft = 0;
+    this.hintT = 0;
+    this.turn = null; // smooth turn toward a hinted arrow
+    this.idle = 0; // seconds since an arrow was last cleared
+    this.freeShown = false;
     this.flashes = new Map();
     this.guides = new Set(); // arrow ids with a guide line showing
     this.guideBlockers = new Set();
@@ -57,6 +91,7 @@ export class Game {
       gear: $('btn-settings'),
       sound: $('btn-sound'),
       toast: $('toast'),
+      free: $('free-note'),
     };
     this.loadSave();
     if (!opts.headless) {
@@ -151,6 +186,9 @@ export class Game {
     this.guides.clear();
     this.guideBlockers.clear();
     this.hintId = -1;
+    this.turn = null;
+    this.idle = 0;
+    this.hideFree();
     this.stage.clearOrient();
     this.stage.load(puzzle);
     this.stage.applySpin(this.spin);
@@ -425,6 +463,7 @@ export class Game {
   }
 
   dragBy(dx, dy) {
+    this.turn = null; // a finger on the shape takes over from a hint turn
     this.stage.clearOrient();
     applyDrag(this.spin, dx, dy, 0.0075);
     this.stage.applySpin(this.spin);
@@ -465,6 +504,8 @@ export class Game {
       this.left--;
       this.setCount();
       if (this.hintId === arrow.id) this.hintId = -1;
+      this.idle = 0;
+      this.hideFree();
       this.flashes.delete(arrow.id);
       this.stage.setVisible(arrow, false);
       this.sfx.slide();
@@ -579,38 +620,121 @@ export class Game {
         if (a && !a.gone) this.stage.setColor(a, this.baseColor(a));
       } else this.flashes.set(id, l);
     }
-    if (this.hintId >= 0) {
-      this.hintLeft -= dt;
-      if (this.hintLeft <= 0) {
-        const a = this.puzzle.arrows[this.hintId];
-        this.hintId = -1;
-        if (a && !a.gone) this.stage.setColor(a, this.baseColor(a));
-      }
-    }
   }
 
+  // Lightbulb: turn the shape so a free arrow faces you, then pulse that
+  // arrow until it is tapped away. Pressing again re-aims at it.
   hint() {
     if (!this.puzzle || this.phase !== 'play') return;
-    if (this.hintId >= 0) {
-      const old = this.puzzle.arrows[this.hintId];
-      this.hintId = -1;
-      if (old && !old.gone) this.stage.setColor(old, this.baseColor(old));
-    }
-    let best = null;
-    let bestF = -2;
-    for (const a of this.puzzle.arrows) {
-      if (a.gone || firstBlocker(a, this.occ).blocker !== -1) continue;
-      const f = this.stage.facing(a.cells[a.cells.length - 1]);
-      if (f > bestF) {
-        bestF = f;
-        best = a;
+    let best = this.hintId >= 0 ? this.puzzle.arrows[this.hintId] : null;
+    if (best && (best.gone || firstBlocker(best, this.occ).blocker !== -1)) best = null;
+    if (!best) {
+      let bestF = -2;
+      for (const a of this.puzzle.arrows) {
+        if (a.gone || firstBlocker(a, this.occ).blocker !== -1) continue;
+        const f = rotateVec(this.spin.q, ...this.viewDir(a)).z;
+        if (f > bestF) {
+          bestF = f;
+          best = a;
+        }
       }
     }
     if (!best) return;
+    if (this.hintId >= 0 && this.hintId !== best.id) {
+      const old = this.puzzle.arrows[this.hintId];
+      if (old && !old.gone) this.stage.setColor(old, this.baseColor(old));
+    }
     this.hintId = best.id;
-    this.hintLeft = 1.4;
+    this.hintT = 0;
     this.stage.setColor(best, COLORS.blue);
+    this.yawVel = 0;
+    this.pitchVel = 0;
+    this.turnTo(best);
     this.sfx.click();
+  }
+
+  // The direction (in shape space) to look at an arrow's nose from: its face,
+  // leaning a little toward where on the shape the nose sits.
+  viewDir(a) {
+    const S = this.puzzle.surface;
+    const c = a.cells[a.cells.length - 1];
+    const n = AXES[S.nd[c]];
+    const px = S.pos[c * 3];
+    const py = S.pos[c * 3 + 1];
+    const pz = S.pos[c * 3 + 2];
+    const pl = Math.hypot(px, py, pz) || 1;
+    const v = [2 * n[0] + px / pl, 2 * n[1] + py / pl, 2 * n[2] + pz / pl];
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / l, v[1] / l, v[2] / l];
+  }
+
+  turnTo(a) {
+    const from = { ...this.spin.q };
+    const w = rotateVec(from, ...this.viewDir(a));
+    // Shortest turn that brings w round to face the camera (+z).
+    const dot = Math.max(-1, Math.min(1, w.z));
+    let ax = w.y;
+    let ay = -w.x;
+    let az = 0;
+    let al = Math.hypot(ax, ay, az);
+    if (al < 1e-6) {
+      if (dot > 0) return;
+      ax = 0;
+      ay = 1;
+      al = 1;
+    }
+    const ang = Math.acos(dot);
+    const h = ang / 2;
+    const sn = Math.sin(h) / al;
+    const delta = { x: ax * sn, y: ay * sn, z: az * sn, w: Math.cos(h) };
+    const to = mul(delta, from);
+    this.stage.clearOrient();
+    this.turn = { from, to, t: 0, dur: Math.min(0.6, 0.25 + ang * 0.2) };
+  }
+
+  stepTurn(dt) {
+    const tr = this.turn;
+    tr.t += dt;
+    const k = Math.min(1, tr.t / tr.dur);
+    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    this.spin.q = slerp(tr.from, tr.to, e);
+    this.stage.applySpin(this.spin);
+    if (k >= 1) this.turn = null;
+  }
+
+  pulseHint(dt) {
+    const a = this.puzzle.arrows[this.hintId];
+    if (!a || a.gone) {
+      this.hintId = -1;
+      return;
+    }
+    if (this.flashes.has(a.id)) return;
+    this.hintT += dt;
+    const k = 0.5 + 0.5 * Math.sin(this.hintT * Math.PI * 2 * 1.6);
+    const b = COLORS.blue;
+    const hi = [0.62, 0.82, 1];
+    this.stage.setColor(a, [b[0] + (hi[0] - b[0]) * k, b[1] + (hi[1] - b[1]) * k, b[2] + (hi[2] - b[2]) * k]);
+  }
+
+  // After a while with nothing cleared, say how many arrows can move now.
+  freeCount() {
+    let n = 0;
+    for (const a of this.puzzle.arrows) if (!a.gone && firstBlocker(a, this.occ).blocker === -1) n++;
+    return n;
+  }
+
+  showFree() {
+    const n = this.freeCount();
+    this.freeShown = true;
+    const el = this.hud.free;
+    if (!el) return;
+    el.textContent = n + (n === 1 ? ' arrow can move' : ' arrows can move');
+    el.classList.add('show');
+  }
+
+  hideFree() {
+    this.freeShown = false;
+    if (this.hud && this.hud.free) this.hud.free.classList.remove('show');
   }
 
   frame(dt, t) {
@@ -622,7 +746,13 @@ export class Game {
     }
     if (this.anims.length) this.stepAnim(dt, t);
     else this.stage.hideAllMoving();
-    if (this.flashes.size || this.hintId >= 0) this.stepFlashes(dt);
+    if (this.flashes.size) this.stepFlashes(dt);
+    if (this.turn) this.stepTurn(dt);
+    if (this.hintId >= 0) this.pulseHint(dt);
+    if (this.puzzle && this.phase === 'play') {
+      this.idle += dt;
+      if (!this.freeShown && this.idle >= FREE_NOTE_SECONDS) this.showFree();
+    }
     this.stage.render();
   }
 

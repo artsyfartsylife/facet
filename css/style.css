@@ -161,6 +161,26 @@ html, body {
   transition: opacity 0.25s ease, transform 0.25s ease;
 }
 
+#free-note {
+  position: fixed;
+  z-index: 3;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  transform: translateX(-50%) translateY(-4px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  background: rgba(47, 107, 255, 0.92);
+  color: white;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 13px;
+  font-weight: 750;
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+#free-note.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 .noscript {

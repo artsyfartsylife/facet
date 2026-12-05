@@ -112,6 +112,73 @@ const results = {};
   results.jabSeconds = +jab.dur.toFixed(3);
 }
 
+// 5b. Lightbulb: turns the shape so a free arrow faces you, then pulses it
+// until it is tapped away.
+{
+  const { game, stage } = makeGame({ difficulty: 'medium', level: 3 });
+  clearTimeout(game.nextTimer);
+  const { createSpin } = await import('../js/rotate.js');
+  game.spin = createSpin(2.4, 1.1); // looking at some odd corner
+  stage.applySpin(game.spin);
+  game.hint();
+  const id = game.hintId;
+  assert.ok(id >= 0, 'hint picks an arrow');
+  const a = game.puzzle.arrows[id];
+  assert.equal(firstBlocker(a, game.occ).blocker, -1, 'hinted arrow is free');
+  assert.ok(game.turn, 'hint starts a smooth turn');
+  const cols = new Set();
+  const head = a.cells[a.cells.length - 1];
+  const before = stage.facing(head);
+  for (let k = 0; k < 60; k++) {
+    game.frame(1 / 60);
+    const arr = stage.arrowMesh.geometry.attributes.color.array;
+    cols.add(arr[a.vStart * 3].toFixed(2));
+  }
+  assert.equal(game.turn, null, 'turn finishes within a second');
+  const after = stage.facing(head);
+  const { rotateVec } = await import('../js/rotate.js');
+  const look = rotateVec(game.spin.q, ...game.viewDir(a)).z;
+  assert.ok(look > 0.999, 'shape turned to look straight at the hinted nose: ' + look);
+  assert.ok(after > 0.7, "hinted arrow's face points at the camera (" + before.toFixed(2) + ' -> ' + after.toFixed(2) + ')');
+  assert.ok(cols.size > 3, 'hinted arrow pulses');
+  for (let k = 0; k < 300; k++) game.frame(1 / 60);
+  assert.equal(game.hintId, id, 'still pulsing after five more seconds');
+  // Dragging takes over from a turn at once.
+  game.hint();
+  game.dragBy(30, 0);
+  assert.equal(game.turn, null, 'drag cancels the hint turn');
+  // Tapping it away ends the pulse.
+  game.fire(a, 0);
+  assert.equal(game.hintId, -1, 'pulse ends when the arrow leaves');
+  // Even an arrow on the far side gets turned all the way round to face you.
+  const back = game.puzzle.arrows.find((x) => !x.gone && rotateVec(game.spin.q, ...game.viewDir(x)).z < -0.6);
+  assert.ok(back, 'found an arrow on the far side');
+  game.turnTo(back);
+  for (let k = 0; k < 60; k++) game.frame(1 / 60);
+  assert.ok(rotateVec(game.spin.q, ...game.viewDir(back)).z > 0.999, 'far-side arrow turned to face you');
+  results.hintTurn = before.toFixed(2) + ' -> ' + after.toFixed(2);
+}
+
+// 5c. After 12 seconds with nothing cleared, the top says how many arrows can
+// move; clearing one hides it again.
+{
+  const { game } = makeGame({ difficulty: 'hard', level: 4 });
+  clearTimeout(game.nextTimer);
+  const note = game.hud.free;
+  for (let k = 0; k < 60 * 11; k++) game.frame(1 / 60);
+  assert.ok(!note.classList.has('show'), 'no note before 12 seconds');
+  const b = game.aimAt('blocked');
+  tap(game, b.x, b.y, 0);
+  for (let k = 0; k < 60 * 2; k++) game.frame(1 / 60);
+  assert.ok(note.classList.has('show'), 'note shows after 12 seconds, blocked taps do not reset it');
+  const free = game.puzzle.arrows.filter((x) => !x.gone && firstBlocker(x, game.occ).blocker === -1).length;
+  assert.equal(note.textContent, free + (free === 1 ? ' arrow can move' : ' arrows can move'));
+  const f = game.aimAt('free');
+  tap(game, f.x, f.y, 100);
+  assert.ok(!note.classList.has('show'), 'clearing an arrow hides the note');
+  results.freeNote = note.textContent;
+}
+
 // 6. Drag and pinch never tap.
 {
   const { game } = makeGame({ difficulty: 'easy', level: 1 });
