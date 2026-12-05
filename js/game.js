@@ -1,19 +1,25 @@
-import { arrowCells, generateLevel, laneBlockedBy } from './generator.js';
+import { generateLevel, occupancy, firstBlocker } from './generator.js';
 import { applyDrag, createSpin } from './rotate.js';
-import { Stage, buildSnakePoints, bodyLength } from './render.js';
+import { Stage, COLORS, motionPolyline, rainbow } from './render.js';
+import { AXES } from './surface.js';
 import { Sfx } from './audio.js';
 
 const SAVE = 'facet.save.v2';
+const TAP_SLOP = 10; // px a finger may wander and still count as a tap
+const PINCH_SLOP = 12;
 
 const HEART =
   '<svg viewBox="0 0 24 24" class="heart" aria-hidden="true"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"/></svg>';
 
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
 export class Game {
-  constructor(canvas) {
+  constructor(canvas, opts = {}) {
     this.canvas = canvas;
-    this.fast = new URLSearchParams(location.search).has('fast');
-    this.stage = new Stage(canvas);
-    this.sfx = new Sfx();
+    this.doc = opts.document || document;
+    this.win = opts.window || window;
+    this.stage = opts.stage || new Stage(canvas);
+    this.sfx = opts.sfx || new Sfx();
     this.spin = createSpin();
     this.yawVel = 0;
     this.pitchVel = 0;
@@ -23,48 +29,52 @@ export class Game {
     this.phase = 'play';
     this.anims = [];
     this.puzzle = null;
-    this.alive = null;
-    this.body = null;
+    this.occ = null;
     this.left = 0;
     this.lives = null;
     this.maxLives = null;
     this.bumps = 0;
     this.fires = 0;
     this.hintId = -1;
+    this.hintLeft = 0;
+    this.flashes = new Map();
     this.pointers = new Map();
     this.pinch = null;
-    this.pending = null;
     this.settingsOpen = false;
     this.last = 0;
+    this.next = null;
+    this.latencies = [];
+    const $ = (id) => this.doc.getElementById(id);
     this.hud = {
-      count: document.getElementById('count'),
-      level: document.getElementById('level-label'),
-      diff: document.getElementById('diff-label'),
-      hearts: document.getElementById('hearts'),
-      tray: document.getElementById('tray'),
-      gear: document.getElementById('btn-settings'),
-      sound: document.getElementById('btn-sound'),
-      toast: document.getElementById('toast'),
+      count: $('count'),
+      level: $('level-label'),
+      diff: $('diff-label'),
+      hearts: $('hearts'),
+      tray: $('tray'),
+      gear: $('btn-settings'),
+      sound: $('btn-sound'),
+      toast: $('toast'),
     };
     this.loadSave();
-    this.bindHud();
-    this.bindInput();
-    window.addEventListener('resize', () => this.stage.resize());
+    if (!opts.headless) {
+      this.bindHud();
+      this.bindInput();
+      this.win.addEventListener('resize', () => this.stage.resize());
+    }
   }
 
   loadSave() {
     try {
-      const raw = localStorage.getItem(SAVE);
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      for (const k of ['easy', 'medium', 'hard']) {
-        const n = data[k] | 0;
-        if (n >= 1) this.levels[k] = n;
+      const raw = this.win.localStorage.getItem(SAVE);
+      if (raw) {
+        const data = JSON.parse(raw);
+        for (const k of ['easy', 'medium', 'hard']) {
+          const n = data[k] | 0;
+          if (n >= 1) this.levels[k] = n;
+        }
+        if (['easy', 'medium', 'hard'].includes(data.difficulty)) this.difficulty = data.difficulty;
+        if (typeof data.sound === 'boolean') this.soundOn = data.sound;
       }
-      if (data.difficulty === 'easy' || data.difficulty === 'medium' || data.difficulty === 'hard') {
-        this.difficulty = data.difficulty;
-      }
-      if (typeof data.sound === 'boolean') this.soundOn = data.sound;
     } catch (e) {
       /* ignore */
     }
@@ -73,15 +83,9 @@ export class Game {
 
   save() {
     try {
-      localStorage.setItem(
+      this.win.localStorage.setItem(
         SAVE,
-        JSON.stringify({
-          easy: this.levels.easy,
-          medium: this.levels.medium,
-          hard: this.levels.hard,
-          difficulty: this.difficulty,
-          sound: this.soundOn,
-        })
+        JSON.stringify({ ...this.levels, difficulty: this.difficulty, sound: this.soundOn })
       );
     } catch (e) {
       /* ignore */
@@ -92,152 +96,145 @@ export class Game {
     this.stage.resize();
     this.loadLevel();
     const loop = (t) => {
-      const dt = Math.min(0.05, (t - (this.last || t)) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (t - (this.last || t)) / 1000));
       this.last = t;
-      this.frame(dt);
-      requestAnimationFrame(loop);
+      this.frame(dt, t);
+      this.win.requestAnimationFrame(loop);
     };
-    requestAnimationFrame(loop);
-    const game = this;
-    window.__facet = {
-      get ready() {
-        return !!(game.puzzle && game.stage.faceMeshes.length);
-      },
-      getState: () => game.snapshot(),
-      dragBy: (dx, dy) => game.dragBy(dx, dy),
-      resetSpin: () => {
-        game.spin = createSpin(0, 0);
-        game.stage.clearOrient();
-        game.stage.applySpin(game.spin);
-        game.stage.updateCamera();
-      },
-      markerScreen: () => {
-        game.stage.applySpin(game.spin);
-        game.stage.updateCamera();
-        return game.stage.projectObjectPoint(0, 0, 1);
-      },
-      prepareTap: (kind) => game.prepareTap(kind),
-      scriptedStep: () => game.scriptedStep(),
-      cellPixels: () => {
-        game.stage.updateCamera();
-        return game.stage.cellPixels();
-      },
-      zoom: () => game.stage.zoom,
-      setZoom: (z) => {
-        game.stage.zoom = z;
-        game.stage.updateCamera();
-      },
-      yaw: () => game.spin.yaw,
-      crossCount: () => (game.puzzle ? game.puzzle.arrows.filter((a) => a.cross).length : 0),
-      focusCross: () => game.focusCross(),
-      pairPoints: () => game.pairPoints(),
-    };
+    this.win.requestAnimationFrame(loop);
+    this.exposeTestHooks();
   }
 
-  snapshot() {
-    return {
-      level: this.levels[this.difficulty],
-      difficulty: this.difficulty,
-      lives: this.lives,
-      maxLives: this.maxLives,
-      unlimited: this.maxLives == null,
-      remaining: this.left,
-      arrows: this.puzzle ? this.puzzle.arrows.length : 0,
-      phase: this.puzzle ? this.puzzle.phase : null,
-      shape: this.puzzle ? this.puzzle.shape : null,
-      dead: this.phase === 'dead',
-      busy: this.anims.length > 0,
-      bumps: this.bumps,
-      fires: this.fires,
-      grid: this.puzzle ? this.puzzle.grid : 0,
-    };
-  }
+  // ---- levels ---------------------------------------------------------
 
-  rebuildIndex() {
-    this.body = new Map();
-    for (const a of this.puzzle.arrows) {
-      if (a.gone) continue;
-      for (const c of arrowCells(a)) this.body.set(c.face + ':' + c.u + ',' + c.v, a.id);
+  makePuzzle(difficulty, level) {
+    const n = this.next;
+    if (n && n.difficulty === difficulty && n.level === level) {
+      this.next = null;
+      return n.puzzle;
     }
+    return generateLevel(difficulty, level);
   }
 
-  isFree(arrow) {
-    return !laneBlockedBy(arrow, this.alive, this.body);
+  // Build the next level while the player works on this one, so moving on
+  // is instant.
+  prepareNext() {
+    clearTimeout(this.nextTimer);
+    const difficulty = this.difficulty;
+    const level = this.levels[difficulty] + 1;
+    this.nextTimer = setTimeout(() => {
+      if (this.next && this.next.difficulty === difficulty && this.next.level === level) return;
+      this.next = { difficulty, level, puzzle: generateLevel(difficulty, level) };
+    }, 300);
   }
 
   loadLevel() {
     this.yawVel = 0;
     this.pitchVel = 0;
     const level = this.levels[this.difficulty];
-    const puzzle = generateLevel(this.difficulty, level);
-    for (const a of puzzle.arrows) a.gone = false;
+    const puzzle = this.makePuzzle(this.difficulty, level);
+    for (const a of puzzle.arrows) {
+      a.gone = false;
+      a.tried = false;
+    }
     this.puzzle = puzzle;
-    this.alive = new Set(puzzle.arrows.map((a) => a.id));
-    this.rebuildIndex();
+    this.occ = occupancy(puzzle);
     this.left = puzzle.arrows.length;
     this.lives = puzzle.lives;
     this.maxLives = puzzle.lives;
     this.phase = 'play';
     this.anims = [];
+    this.flashes.clear();
     this.hintId = -1;
     this.stage.clearOrient();
     this.stage.load(puzzle);
     this.stage.applySpin(this.spin);
     this.updateHud();
+    this.prepareNext();
   }
 
+  restart() {
+    this.next = null;
+    this.loadLevel();
+  }
+
+  win_() {
+    const done = this.levels[this.difficulty];
+    this.levels[this.difficulty] = done + 1;
+    this.save();
+    this.sfx.chime();
+    this.toast('Level ' + done + ' ✓', 700);
+    this.loadLevel();
+  }
+
+  // ---- HUD ------------------------------------------------------------
+
   updateHud() {
+    const h = this.hud;
+    if (!h.count) return;
     const diff = this.difficulty;
-    const label = diff.charAt(0).toUpperCase() + diff.slice(1);
-    this.hud.count.textContent = String(this.left);
-    this.hud.level.textContent = 'Level ' + this.levels[diff];
-    this.hud.diff.textContent = label;
-    this.hud.diff.className = diff;
+    h.count.textContent = String(this.left);
+    h.level.textContent = 'Level ' + this.levels[diff];
+    h.diff.textContent = diff.charAt(0).toUpperCase() + diff.slice(1);
+    h.diff.className = diff;
     if (this.maxLives == null) {
-      this.hud.hearts.innerHTML = '<span class="inf" title="Easy does not end">∞</span>';
+      h.hearts.innerHTML = '<span class="inf" title="Easy does not end">∞</span>';
     } else {
       let html = '';
       for (let i = 0; i < this.maxLives; i++) {
         html += '<span class="heart-wrap' + (i < this.lives ? ' on' : '') + '">' + HEART + '</span>';
       }
-      this.hud.hearts.innerHTML = html;
+      h.hearts.innerHTML = html;
     }
-    for (const btn of document.querySelectorAll('#tray [data-diff]')) {
+    for (const btn of this.doc.querySelectorAll('#tray [data-diff]')) {
       const on = btn.dataset.diff === diff;
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
-    this.hud.sound.classList.toggle('off', !this.soundOn);
-    this.hud.sound.setAttribute('aria-pressed', this.soundOn ? 'true' : 'false');
+    if (h.sound) {
+      h.sound.classList.toggle('off', !this.soundOn);
+      h.sound.setAttribute('aria-pressed', this.soundOn ? 'true' : 'false');
+    }
   }
 
-  toast(text) {
+  setCount() {
+    if (this.hud.count) this.hud.count.textContent = String(this.left);
+  }
+
+  toast(text, ms = 1200) {
     const el = this.hud.toast;
+    if (!el) return;
     el.textContent = text;
     el.classList.add('show');
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => el.classList.remove('show'), 1200);
+    if (ms > 0) this.toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+  }
+
+  hideToast() {
+    clearTimeout(this.toastTimer);
+    if (this.hud.toast) this.hud.toast.classList.remove('show');
   }
 
   bindHud() {
     this.hud.gear.addEventListener('click', () => {
       this.settingsOpen = !this.settingsOpen;
       this.hud.tray.classList.toggle('open', this.settingsOpen);
+      this.hud.gear.setAttribute('aria-expanded', this.settingsOpen ? 'true' : 'false');
       this.sfx.unlock();
     });
-    document.getElementById('tray').addEventListener('click', (e) => {
+    this.hud.tray.addEventListener('click', (e) => {
       const diff = e.target.closest('[data-diff]');
-      if (diff) {
-        if (diff.dataset.diff !== this.difficulty) {
-          this.difficulty = diff.dataset.diff;
-          this.save();
-          this.loadLevel();
-        }
-        return;
+      if (diff && diff.dataset.diff !== this.difficulty) {
+        this.difficulty = diff.dataset.diff;
+        this.next = null;
+        this.save();
+        this.hideToast();
+        this.loadLevel();
       }
     });
-    document.getElementById('btn-restart').addEventListener('click', () => {
+    this.doc.getElementById('btn-restart').addEventListener('click', () => {
       this.sfx.unlock();
+      this.hideToast();
       this.restart();
     });
     this.hud.sound.addEventListener('click', () => {
@@ -250,20 +247,25 @@ export class Game {
       this.save();
       this.updateHud();
     });
-    document.getElementById('btn-hint').addEventListener('click', () => {
+    this.doc.getElementById('btn-hint').addEventListener('click', () => {
       this.sfx.unlock();
       this.hint();
     });
   }
 
+  // ---- input ----------------------------------------------------------
+  // A tap is decided on pointerup (moved less than TAP_SLOP, never part of a
+  // pinch) and fires in that same event. No timers, no queue: every finger
+  // fires on its own, so two thumbs can drum.
+
   bindInput() {
-    const canvas = this.canvas;
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    canvas.addEventListener('pointerdown', (e) => this.onDown(e));
-    canvas.addEventListener('pointermove', (e) => this.onMove(e));
-    canvas.addEventListener('pointerup', (e) => this.onUp(e));
-    canvas.addEventListener('pointercancel', (e) => this.onUp(e));
-    canvas.addEventListener(
+    const c = this.canvas;
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('pointerdown', (e) => this.onDown(e));
+    c.addEventListener('pointermove', (e) => this.onMove(e));
+    c.addEventListener('pointerup', (e) => this.onUp(e));
+    c.addEventListener('pointercancel', (e) => this.onCancel(e));
+    c.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
@@ -274,47 +276,20 @@ export class Game {
   }
 
   onDown(e) {
-    if (e.target.closest && e.target.closest('button, #tray')) return;
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch (err) {
-      /* Pointer is already gone, or this event was synthesized. */
+      /* synthesized or already gone */
     }
-    this.pointers.set(e.pointerId, {
-      x: e.clientX,
-      y: e.clientY,
-      lx: e.clientX,
-      ly: e.clientY,
-      cx: e.clientX,
-      cy: e.clientY,
-      down: performance.now(),
-      moved: 0,
-    });
+    this.pointers.set(e.pointerId, { x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY, moved: 0, drag: false, pinch: false });
     this.yawVel = 0;
     this.pitchVel = 0;
     this.sfx.unlock();
-    if (this.settingsOpen && !e.target.closest('#tray') && !e.target.closest('#btn-settings')) {
+    if (this.settingsOpen) {
       this.settingsOpen = false;
       this.hud.tray.classList.remove('open');
     }
-    if (this.pointers.size >= 2) {
-      this.pending = null;
-      this.pinch = this.pinchInfo();
-      const first = [...this.pointers.values()][0];
-      const fresh = this.lastTap && this.lastTap.t >= first.down - 40 && performance.now() - this.lastTap.t < 140;
-      if (fresh && first.moved < 8) this.undoTap(this.lastTap);
-      return;
-    }
-    if (this.phase === 'dead') {
-      this.retryPointer = e.pointerId;
-      return;
-    }
-    const arrow = this.stage.pick(e.clientX, e.clientY, this.puzzle.arrows);
-    if (arrow) {
-      const wasFree = this.isFree(arrow);
-      this.fire(arrow);
-      this.lastTap = { arrow, t: performance.now(), wasFree, lives: this.lives };
-    }
+    if (this.pointers.size === 2) this.pinch = { ...this.pinchInfo(), travel: 0 };
   }
 
   onMove(e) {
@@ -322,24 +297,30 @@ export class Game {
     if (!p) return;
     const dx = e.clientX - p.lx;
     const dy = e.clientY - p.ly;
-    p.moved = Math.hypot(e.clientX - p.x, e.clientY - p.y);
     p.lx = e.clientX;
     p.ly = e.clientY;
-    p.cx = e.clientX;
-    p.cy = e.clientY;
-    if (this.pointers.size >= 2 && this.pinch) {
+    p.moved = Math.max(p.moved, Math.hypot(e.clientX - p.x0, e.clientY - p.y0));
+    if (this.pointers.size >= 2) {
+      if (!this.pinch) return;
       const info = this.pinchInfo();
-      if (info && this.pinch.dist > 10) {
-        const factor = info.dist / this.pinch.dist;
-        if (factor > 0.2 && factor < 5) this.stage.addZoom(factor);
+      const change = Math.abs(info.dist - this.pinch.dist) + Math.hypot(info.mx - this.pinch.mx, info.my - this.pinch.my);
+      this.pinch.travel += change;
+      if (this.pinch.travel > PINCH_SLOP) {
+        for (const q of this.pointers.values()) q.pinch = true;
+        if (this.pinch.dist > 10) {
+          const f = info.dist / this.pinch.dist;
+          if (f > 0.2 && f < 5) this.stage.addZoom(f);
+        }
         this.stage.pan(info.mx - this.pinch.mx, info.my - this.pinch.my);
-        this.pinch = info;
       }
-      this.pending = null;
+      this.pinch.dist = info.dist;
+      this.pinch.mx = info.mx;
+      this.pinch.my = info.my;
       return;
     }
-    if (p.moved > 8) {
-      this.pending = null;
+    if (p.pinch) return;
+    if (p.drag || p.moved > TAP_SLOP) {
+      p.drag = true;
       this.dragBy(dx, dy);
       this.yawVel = dx;
       this.pitchVel = dy;
@@ -350,25 +331,28 @@ export class Game {
     const p = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinch = null;
-    if (!p) return;
+    if (!p || p.drag || p.pinch || p.moved > TAP_SLOP) return;
     if (this.phase === 'dead') {
-      if (this.retryPointer === e.pointerId && p.moved < 8 && this.pointers.size === 0) {
-        this.retryPointer = null;
-        this.toast('Try again');
+      if (this.pointers.size === 0) {
+        this.hideToast();
         this.restart();
       }
       return;
     }
-    this.pending = null;
+    this.tapAt(e.clientX, e.clientY, e.timeStamp);
+  }
+
+  onCancel(e) {
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size < 2) this.pinch = null;
   }
 
   pinchInfo() {
     const pts = [...this.pointers.values()];
-    if (pts.length < 2) return null;
     return {
-      dist: Math.hypot(pts[0].cx - pts[1].cx, pts[0].cy - pts[1].cy),
-      mx: (pts[0].cx + pts[1].cx) / 2,
-      my: (pts[0].cy + pts[1].cy) / 2,
+      dist: Math.hypot(pts[0].lx - pts[1].lx, pts[0].ly - pts[1].ly),
+      mx: (pts[0].lx + pts[1].lx) / 2,
+      my: (pts[0].ly + pts[1].ly) / 2,
     };
   }
 
@@ -378,259 +362,255 @@ export class Game {
     this.stage.applySpin(this.spin);
   }
 
-  fire(arrow) {
-    if (!arrow || arrow.gone || arrow.visual || this.phase !== 'play') return false;
-    const faces = this.puzzle.faces;
-    const face = faces[arrow.face];
-    const cell = face.su / face.gw;
-    const free = this.isFree(arrow);
-    if (free) {
+  tapAt(x, y, stamp) {
+    if (!this.puzzle) return null;
+    this.stage.updateCamera();
+    const cell = this.stage.pickCell(x, y);
+    if (cell < 0) return null;
+    const id = this.occ[cell];
+    if (id < 0) return null;
+    const arrow = this.puzzle.arrows[id];
+    this.fire(arrow, stamp);
+    return arrow;
+  }
+
+  // ---- rules ----------------------------------------------------------
+
+  baseColor(a) {
+    if (a.id === this.hintId) return COLORS.blue;
+    if (a.tried) return COLORS.red;
+    return COLORS.ink;
+  }
+
+  fire(arrow, stamp) {
+    if (!arrow || arrow.gone || this.phase !== 'play') return false;
+    const S = this.puzzle.surface;
+    const { blocker, steps } = firstBlocker(arrow, this.occ);
+    // Drop any running jab of this arrow; a new tap starts fresh.
+    this.anims = this.anims.filter((a) => a.arrow !== arrow);
+    const motion = arrow.motion || (arrow.motion = motionPolyline(S, arrow, arrow.body));
+    if (blocker === -1) {
       this.fires++;
+      arrow.gone = true;
+      for (const c of arrow.cells) if (this.occ[c] === arrow.id) this.occ[c] = -1;
+      this.left--;
+      this.setCount();
+      if (this.hintId === arrow.id) this.hintId = -1;
+      this.flashes.delete(arrow.id);
+      this.stage.setVisible(arrow, false);
       this.sfx.slide();
-      const travel = bodyLength(faces, arrow) + (arrow.lane.length + 2.2) * cell;
-      this.removeArrow(arrow);
-      arrow.visual = 'fly';
+      if (this.left === 0) {
+        this.win_();
+        return true;
+      }
+      const travel = motion.total - motion.bodyLen;
+      const cells = arrow.cells.length + arrow.lane.length;
       this.anims.push({
         type: 'fly',
         arrow,
+        motion,
         t: 0,
-        dur: this.fast ? 0.04 : Math.min(0.18, 0.12 + arrow.cells.length * 0.004),
+        dur: Math.min(0.3, 0.2 + cells * 0.004),
         travel,
-        slot: this.anims.length,
+        stamp,
+        drawn: false,
       });
-      this.stage.redraw(-1, this.hintId);
-      if (this.left === 0) this.pendingWin = true;
       return true;
     }
+    // Blocked: slither up to the blocker, hit it, snap back.
     this.bumps++;
     this.sfx.bump();
-    let steps = arrow.lane.length;
-    for (let i = 0; i < arrow.lane.length; i++) {
-      const c = arrow.lane[i];
-      const id = this.body.get(arrow.face + ':' + c.u + ',' + c.v);
-      if (id != null && this.alive.has(id)) {
-        steps = i;
-        break;
-      }
-    }
-    const travel = (steps === 0 ? 0.28 : Math.min(steps, 2) + 0.15) * cell;
-    let lost = false;
+    arrow.tried = true;
+    const reach = steps * S.s + 0.28 * S.s;
+    const fwd = 0.05 + steps * 0.018;
+    const back = 0.09 + steps * 0.01;
+    this.stage.setVisible(arrow, false);
+    this.anims.push({ type: 'jab', arrow, motion, t: 0, fwd, back, dur: fwd + back, travel: reach, blocker, hit: false, stamp, drawn: false });
     if (this.maxLives != null) {
       this.lives = Math.max(0, this.lives - 1);
-      lost = this.lives === 0;
       this.updateHud();
-      const wraps = this.hud.hearts.querySelectorAll('.heart-wrap');
+      const wraps = this.hud.hearts ? this.hud.hearts.querySelectorAll('.heart-wrap') : [];
       if (wraps[this.lives]) wraps[this.lives].classList.add('pop');
-    }
-    arrow.visual = 'bump';
-    this.anims.push({
-      type: 'bump',
-      arrow,
-      t: 0,
-      dur: this.fast ? 0.04 : 0.14,
-      travel,
-      lost,
-      slot: this.anims.length,
-    });
-    this.stage.redraw(-1, -1);
-    if (lost) {
-      this.phase = 'dead';
-      this.toast('Tap to retry');
+      if (this.lives === 0) {
+        this.phase = 'dead';
+        this.toast('Tap to retry', 0);
+      }
     }
     return false;
   }
 
-  undoTap(rec) {
-    if (!rec || rec.undone) return;
-    rec.undone = true;
-    const arrow = rec.arrow;
-    this.anims = this.anims.filter((a) => a.arrow !== arrow);
-    arrow.visual = null;
-    if (rec.wasFree) {
-      arrow.gone = false;
-      this.alive.add(arrow.id);
-      for (const c of arrowCells(arrow)) this.body.set(c.face + ':' + c.u + ',' + c.v, arrow.id);
-      this.left++;
-      this.fires = Math.max(0, this.fires - 1);
-      this.pendingWin = false;
-    } else if (this.maxLives != null && this.lives < this.maxLives) {
-      this.lives++;
-      this.bumps = Math.max(0, this.bumps - 1);
-      if (this.phase === 'dead') this.phase = 'play';
+  impact(anim) {
+    const b = this.puzzle.arrows[anim.blocker];
+    if (!b || b.gone) return;
+    this.flashes.set(b.id, 0.42);
+    this.stage.setColor(b, COLORS.red);
+    try {
+      if (this.win.navigator && this.win.navigator.vibrate) this.win.navigator.vibrate(12);
+    } catch (e) {
+      /* not supported */
     }
-    this.updateHud();
-    this.stage.redraw(-1, this.hintId);
-    this.lastTap = null;
   }
 
-  stepAnim(dt) {
-    if (!this.anims.length) {
-      this.stage.hideRibbons();
-      return;
-    }
-    const faces = this.puzzle.faces;
-    let still = false;
-    this.anims.forEach((a, i) => {
+  stepAnim(dt, t) {
+    const keep = [];
+    let slot = 0;
+    for (const a of this.anims) {
       a.t += dt;
-      const k = Math.min(1, a.t / a.dur);
-      const samples = Math.max(4, (a.arrow.tail ? a.arrow.tail.length : 0) + a.arrow.cells.length);
+      let shift;
+      let colorAt;
+      let done = false;
       if (a.type === 'fly') {
-        const pts = buildSnakePoints(faces, a.arrow, k * a.travel, samples);
-        this.stage.showRibbon(i, pts, '#2f6bff');
+        const k = Math.min(1, a.t / a.dur);
+        // Moving from the first frame, then accelerating away.
+        shift = a.travel * (0.3 * k + 0.7 * k * k);
+        colorAt = rainbow;
+        done = k >= 1;
       } else {
-        let shift;
-        if (k < 0.42) shift = (k / 0.42) * a.travel;
-        else if (k < 0.58) shift = a.travel;
-        else shift = a.travel * (1 - (k - 0.58) / 0.42);
-        const pts = buildSnakePoints(faces, a.arrow, shift, samples);
-        this.stage.showRibbon(i, pts, '#e23d3d');
+        if (a.t < a.fwd) {
+          const k = a.t / a.fwd;
+          shift = a.travel * (1 - (1 - k) * (1 - k) * 0.6 - (1 - k) * 0.4);
+        } else {
+          if (!a.hit) {
+            a.hit = true;
+            this.impact(a);
+          }
+          const k = Math.min(1, (a.t - a.fwd) / a.back);
+          shift = a.travel * (1 - k) * (1 - k);
+          done = k >= 1;
+        }
+        const red = COLORS.red;
+        colorAt = () => red;
       }
-      if (k >= 1) {
-        a.done = true;
-        a.arrow.visual = null;
-        this.stage.hideRibbon(i);
-      } else still = true;
-    });
-    for (let i = this.anims.length; i < this.stage.ribbons.length; i++) this.stage.hideRibbon(i);
-    if (!still) {
-      const finished = this.anims;
-      this.anims = [];
-      this.stage.hideRibbons();
-      this.stage.redraw(-1, this.hintId);
-      if (this.pendingWin && this.left === 0 && this.phase === 'play') {
-        this.pendingWin = false;
-        this.win();
+      if (done) {
+        if (a.type === 'jab' && !a.arrow.gone) {
+          this.stage.setVisible(a.arrow, true);
+          this.stage.setColor(a.arrow, this.baseColor(a.arrow));
+        }
+        continue;
       }
-      void finished;
-    } else {
-      this.anims = this.anims.filter((a) => !a.done);
+      this.stage.drawMoving(slot++, a.motion, Math.max(0, shift), colorAt);
+      if (!a.drawn && shift > 0) {
+        a.drawn = true;
+        if (a.stamp != null && t != null) this.latencies.push(t - a.stamp);
+        if (this.latencies.length > 50) this.latencies.shift();
+      }
+      keep.push(a);
     }
+    for (let i = slot; i < this.stage.pool.length; i++) this.stage.hideMoving(i);
+    this.anims = keep;
   }
 
-  removeArrow(arrow) {
-    arrow.gone = true;
-    this.alive.delete(arrow.id);
-    for (const c of arrowCells(arrow)) this.body.delete(c.face + ':' + c.u + ',' + c.v);
-    this.left--;
-    this.updateHud();
-    if (this.hintId === arrow.id) this.hintId = -1;
-  }
-
-  win() {
-    const done = this.levels[this.difficulty];
-    this.toast('Level ' + done + ' ✓');
-    this.sfx.chime();
-    this.levels[this.difficulty] = done + 1;
-    this.save();
-    this.loadLevel();
-  }
-
-  restart() {
-    this.anims = [];
-    this.pendingWin = false;
-    this.phase = 'play';
-    this.stage.hideRibbons();
-    this.loadLevel();
+  stepFlashes(dt) {
+    for (const [id, left] of this.flashes) {
+      const l = left - dt;
+      if (l <= 0) {
+        this.flashes.delete(id);
+        const a = this.puzzle.arrows[id];
+        if (a && !a.gone) this.stage.setColor(a, this.baseColor(a));
+      } else this.flashes.set(id, l);
+    }
+    if (this.hintId >= 0) {
+      this.hintLeft -= dt;
+      if (this.hintLeft <= 0) {
+        const a = this.puzzle.arrows[this.hintId];
+        this.hintId = -1;
+        if (a && !a.gone) this.stage.setColor(a, this.baseColor(a));
+      }
+    }
   }
 
   hint() {
     if (!this.puzzle || this.phase !== 'play') return;
-    const order = this.puzzle.arrows.slice().sort((a, b) => a.removal - b.removal);
-    for (const a of order) {
-      if (a.gone) continue;
-      if (this.isFree(a)) {
-        this.hintId = a.id;
-        this.stage.redraw(-1, a.id);
-        this.sfx.click();
-        clearTimeout(this.hintTimer);
-        this.hintTimer = setTimeout(() => {
-          this.hintId = -1;
-          this.stage.redraw(-1, -1);
-        }, 1200);
-        return;
+    if (this.hintId >= 0) {
+      const old = this.puzzle.arrows[this.hintId];
+      this.hintId = -1;
+      if (old && !old.gone) this.stage.setColor(old, this.baseColor(old));
+    }
+    let best = null;
+    let bestF = -2;
+    for (const a of this.puzzle.arrows) {
+      if (a.gone || firstBlocker(a, this.occ).blocker !== -1) continue;
+      const f = this.stage.facing(a.cells[a.cells.length - 1]);
+      if (f > bestF) {
+        bestF = f;
+        best = a;
       }
     }
+    if (!best) return;
+    this.hintId = best.id;
+    this.hintLeft = 1.4;
+    this.stage.setColor(best, COLORS.blue);
+    this.sfx.click();
   }
 
-  frame(dt) {
+  frame(dt, t) {
     if (this.pointers.size === 0 && (Math.abs(this.yawVel) > 0.15 || Math.abs(this.pitchVel) > 0.15)) {
       this.dragBy(this.yawVel, this.pitchVel);
       this.yawVel *= 0.9;
       this.pitchVel *= 0.9;
     }
-    this.stepAnim(dt);
-    this.stage.applySpin(this.spin);
-    this.stage.tick(dt);
+    if (this.anims.length) this.stepAnim(dt, t);
+    else this.stage.hideAllMoving();
+    if (this.flashes.size || this.hintId >= 0) this.stepFlashes(dt);
+    this.stage.render();
   }
 
-  scriptedStep() {
-    if (!this.puzzle || this.phase !== 'play') return false;
-    const order = this.puzzle.arrows.slice().sort((a, b) => a.removal - b.removal);
-    for (const a of order) {
-      if (a.gone) continue;
-      if (!this.isFree(a)) continue;
-      this.fire(a);
-      return true;
-    }
-    return false;
+  // ---- test hooks -----------------------------------------------------
+
+  snapshot() {
+    return {
+      level: this.levels[this.difficulty],
+      difficulty: this.difficulty,
+      lives: this.lives,
+      maxLives: this.maxLives,
+      remaining: this.left,
+      arrows: this.puzzle ? this.puzzle.arrows.length : 0,
+      shape: this.puzzle ? this.puzzle.shape : null,
+      phase: this.puzzle ? this.puzzle.phase : null,
+      dead: this.phase === 'dead',
+      inFlight: this.anims.filter((a) => a.type === 'fly').length,
+      jabs: this.anims.filter((a) => a.type === 'jab').length,
+      bumps: this.bumps,
+      fires: this.fires,
+      latencies: this.latencies.slice(),
+    };
   }
 
-  focusCross() {
-    const arrow = this.puzzle.arrows.find((a) => a.cross && ((a.tail && a.tail.length) || a.crossFrom != null));
-    if (!arrow) return false;
-    const other = arrow.tail && arrow.tail.length ? arrow.tail[0].face : arrow.crossFrom;
-    const n1 = this.puzzle.faces[arrow.face].n;
-    const n2 = this.puzzle.faces[other].n;
-    this.stage.lookToward(n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]);
-    this.stage.updateCamera();
-    return true;
-  }
-
-  pairPoints() {
-    const groups = new Map();
-    for (const a of this.puzzle.arrows) {
-      if (a.gone || a.visual || !this.isFree(a)) continue;
-      if (!groups.has(a.face)) groups.set(a.face, []);
-      groups.get(a.face).push(a);
-    }
-    for (const [faceId, list] of groups) {
-      if (list.length < 2) continue;
-      this.stage.orientFace(this.puzzle.faces[faceId]);
-      this.stage.updateCamera();
-      const pts = [];
-      for (const a of list) {
-        const mid = a.cells[(a.cells.length / 2) | 0];
-        const midFace = mid.face != null ? mid.face : a.face;
-        if (midFace !== faceId) continue;
-        const pt = this.stage.projectCell(this.puzzle.faces[faceId], mid.u, mid.v);
-        const hit = this.stage.pick(pt.x, pt.y, this.puzzle.arrows);
-        if (hit && hit.id === a.id) pts.push({ x: pt.x, y: pt.y, id: a.id });
-        if (pts.length === 2) return pts;
-      }
-    }
-    return null;
-  }
-
-  prepareTap(kind) {
-    if (!this.puzzle || this.phase !== 'play') return null;
-    this.yawVel = 0;
-    this.pitchVel = 0;
+  // Screen point on a visible cell of an arrow (turns the shape to face it).
+  aimAt(kind) {
     const wantFree = kind !== 'blocked';
-    const list = this.puzzle.arrows.filter((a) => !a.gone && this.isFree(a) === wantFree);
-    for (const a of list) {
-      const cells = [];
-      if (a.tail) for (const c of a.tail) cells.push(c);
-      for (const c of a.cells) cells.push({ face: c.face != null ? c.face : a.face, u: c.u, v: c.v });
-      const probes = [cells[(cells.length / 2) | 0], cells[0], cells[cells.length - 1]].filter(Boolean);
-      for (const mid of probes) {
-        const face = this.puzzle.faces[mid.face];
-        this.stage.orientFace(face);
-        this.stage.updateCamera();
-        const pt = this.stage.projectCell(face, mid.u, mid.v);
-        const hit = this.stage.pick(pt.x, pt.y, this.puzzle.arrows);
-        if (hit && hit.id === a.id) return { x: pt.x, y: pt.y, id: a.id };
-      }
+    for (const a of this.puzzle.arrows) {
+      if (a.gone) continue;
+      if ((firstBlocker(a, this.occ).blocker === -1) !== wantFree) continue;
+      const c = a.cells[a.cells.length - 1];
+      const S = this.puzzle.surface;
+      this.stage.orientNormal(AXES[S.nd[c]]);
+      this.stage.updateCamera();
+      const pt = this.stage.projectCell(c);
+      if (this.stage.pickCell(pt.x, pt.y) === c) return { x: pt.x, y: pt.y, id: a.id };
     }
     return null;
+  }
+
+  exposeTestHooks() {
+    const game = this;
+    this.win.__facet = {
+      get ready() {
+        return !!game.puzzle;
+      },
+      getState: () => game.snapshot(),
+      aimAt: (kind) => game.aimAt(kind),
+      dragBy: (dx, dy) => game.dragBy(dx, dy),
+      resetSpin: () => {
+        game.spin = createSpin(0, 0);
+        game.stage.clearOrient();
+        game.stage.applySpin(game.spin);
+        game.stage.updateCamera();
+      },
+      cellPixels: () => {
+        game.stage.updateCamera();
+        return game.stage.cellPixels();
+      },
+    };
   }
 }

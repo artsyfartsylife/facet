@@ -1,4 +1,4 @@
-const CACHE = 'facet-v8';
+const CACHE = 'facet-v9';
 
 const ASSETS = [
   './',
@@ -9,6 +9,7 @@ const ASSETS = [
   './js/game.js',
   './js/render.js',
   './js/generator.js',
+  './js/surface.js',
   './js/rotate.js',
   './js/rng.js',
   './js/audio.js',
@@ -22,7 +23,11 @@ const ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE)
+      // cache: 'reload' skips the HTTP cache so a new version never stores old files.
+      .then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
   );
 });
 
