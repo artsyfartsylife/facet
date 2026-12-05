@@ -671,15 +671,32 @@ export class Stage {
     return true;
   }
 
+  // Measure the canvas and fit the drawing and the camera to it. Only the
+  // view changes here; the puzzle and the cube's turn are left alone.
   resize() {
     const win = typeof window !== 'undefined' ? window : {};
     const w = this.canvas.clientWidth || win.innerWidth || 390;
     const h = this.canvas.clientHeight || win.innerHeight || 844;
+    this.viewW = w;
+    this.viewH = h;
     this.renderer.setPixelRatio(Math.min(2, win.devicePixelRatio || 1));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.dirty = true;
+  }
+
+  // Called every frame: if the canvas is now a different size from the one
+  // we drew for, fit to it. iOS often reports the old size in the events it
+  // fires when the phone turns, so this catches the real size once it settles.
+  syncSize() {
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    if (w > 0 && h > 0 && (w !== this.viewW || h !== this.viewH)) {
+      this.resize();
+      return true;
+    }
+    return false;
   }
 }
 

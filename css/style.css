@@ -196,3 +196,21 @@ html, body {
 }
 
 button:active { transform: scale(0.97); }
+
+/* Phones turned sideways: ask to turn back upright instead of squeezing the
+   cube. The game underneath is untouched and carries on when turned back. */
+.turn { display: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .turn {
+    position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; padding: 20px; text-align: center;
+    background: linear-gradient(180deg, var(--sky-top), var(--sky-bottom)); color: var(--ink);
+    font-size: 18px; font-weight: 700; touch-action: none;
+  }
+  .turn p { margin: 0; }
+  .turn-icon {
+    width: 38px; height: 62px; border: 3px solid var(--ink); border-radius: 9px;
+    animation: turn-me 1.6s ease-in-out infinite;
+  }
+}
+@keyframes turn-me { 0%, 30% { transform: rotate(-90deg); } 60%, 100% { transform: rotate(0deg); } }

@@ -99,7 +99,7 @@ export class Game {
     if (!opts.headless) {
       this.bindHud();
       this.bindInput();
-      this.win.addEventListener('resize', () => this.stage.resize());
+      this.bindResize();
     }
   }
 
@@ -133,12 +133,33 @@ export class Game {
     }
   }
 
+  // Fit the view whenever the screen changes size, including after the phone
+  // is turned sideways and back. iOS can report the old size first, so measure
+  // again a few times after a turn, and the frame loop checks every frame too.
+  bindResize() {
+    const w = this.win;
+    const fit = () => this.stage.resize();
+    w.addEventListener('resize', fit);
+    w.addEventListener('orientationchange', () => {
+      for (const ms of [0, 120, 350, 700, 1200]) w.setTimeout(fit, ms);
+    });
+    if (w.visualViewport) w.visualViewport.addEventListener('resize', fit);
+    if (w.ResizeObserver) {
+      try {
+        new w.ResizeObserver(fit).observe(this.canvas);
+      } catch (e) {
+        /* ignore */
+      }
+    }
+  }
+
   start() {
     this.stage.resize();
     this.loadLevel();
     const loop = (t) => {
       const dt = Math.min(0.05, Math.max(0, (t - (this.last || t)) / 1000));
       this.last = t;
+      this.stage.syncSize();
       this.frame(dt, t);
       this.win.requestAnimationFrame(loop);
     };
