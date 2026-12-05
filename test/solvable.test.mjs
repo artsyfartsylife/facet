@@ -9,7 +9,12 @@
 //   - each arrow's lane is the straight run to an edge it can fly off (no wall,
 //     so no arrow can ever be a dead end),
 //   - the flight off the edge never passes through the shape,
-//   - no two arrows sit nose to nose across an edge, pointing at each other.
+//   - no two arrows sit nose to nose across an edge, pointing at each other,
+//   - no arrow points back into itself: its way out never runs over its own
+//     body, and its nose never sits inside its own coil (walled in by its own
+//     body on both sides),
+//   - the game's own rule treats an arrow's body as in the way, so a
+//     self-crossing arrow could never be counted free or picked as a hint.
 import assert from 'node:assert/strict';
 import { makeGame } from './harness.mjs';
 import { firstBlocker, generateLevel, facingPairs } from '../js/generator.js';
@@ -21,7 +26,7 @@ const LEVELS = Number(process.env.FACET_LEVELS || 120);
 const { game } = makeGame({ difficulty: 'easy', level: 1 });
 clearTimeout(game.nextTimer);
 const rng = mulberry32(12345);
-const stats = { levels: 0, arrows: 0, wrapped: 0, shapes: {}, taps: 0 };
+const stats = { levels: 0, arrows: 0, wrapped: 0, shapes: {}, taps: 0, coilChecks: 0 };
 
 function insideShape(S, p) {
   const g = S.g;
@@ -49,6 +54,22 @@ function check(puzzle, label) {
     const L = laneOf(S, a.cells[a.cells.length - 1], a.dir);
     assert.ok(L.exit, label + ': arrow ' + a.id + ' points into a wall');
     assert.deepEqual(a.lane, L.cells, label + ': arrow ' + a.id + ' lane differs from the board');
+    const body = new Set(a.cells);
+    assert.ok(!a.lane.some((c) => body.has(c)), label + ': arrow ' + a.id + ' would hit itself');
+    // Walk sideways from the nose, both ways, on its own face.
+    const head = a.cells[a.cells.length - 1];
+    const side = (d) => {
+      let c = head;
+      for (let k = 0; k < 64 && S.kind[c * 4 + d] === 0; k++) {
+        c = S.nbr[c * 4 + d];
+        if (body.has(c)) return true;
+      }
+      return false;
+    };
+    if (a.cells.length >= 4) {
+      stats.coilChecks++;
+      assert.ok(!(side(a.dir ^ 2) && side(a.dir ^ 3)), label + ': arrow ' + a.id + ' points out from inside its own coil');
+    }
     const m = motionPolyline(S, a);
     const start = a.cells.length + a.lane.length;
     for (let i = start; i < m.pts.length; i++)
@@ -79,6 +100,18 @@ function play(difficulty, level, puzzle) {
   stats.levels++;
   stats.arrows += total;
   stats.shapes[puzzle.shape] = (stats.shapes[puzzle.shape] || 0) + 1;
+}
+
+// The rule itself: an arrow whose way out runs over its own body is blocked
+// by itself, never free. Build one from a real board: take an arrow, and
+// pretend one of its lane cells is part of it.
+{
+  const p = generateLevel('hard', 2);
+  const a = p.arrows.find((x) => x.lane.length >= 2);
+  const occ = new Int32Array(p.surface.N).fill(-1);
+  const fake = { ...a, cells: [...a.cells, a.lane[1]] };
+  for (const c of fake.cells) occ[c] = a.id;
+  assert.equal(firstBlocker(fake, occ).blocker, a.id, 'an arrow is blocked by its own body');
 }
 
 for (const difficulty of ['easy', 'medium', 'hard']) {

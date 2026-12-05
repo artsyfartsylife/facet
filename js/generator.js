@@ -192,6 +192,21 @@ function tile(S, rng, spec) {
   return snakes.filter((s) => s.length > 0);
 }
 
+// --- arrows must point away from themselves -----------------------------------
+//
+// An arrow's nose has to lead out of its own body: its way out may not run
+// over any of its own cells (it would hit itself), and the nose may not sit
+// inside its own coil, walled in by its own body on both sides.
+export function selfTangled(S, cells, dir, lane = (c, d) => laneOf(S, c, d)) {
+  if (dir < 0) return true;
+  const head = cells[cells.length - 1];
+  const body = new Set(cells);
+  if (lane(head, dir).cells.some((c) => body.has(c))) return true;
+  if (cells.length < 4) return false;
+  const hits = (d) => lane(head, d).cells.some((c) => body.has(c));
+  return hits(dir ^ 2) && hits(dir ^ 3);
+}
+
 // --- 2. peel ----------------------------------------------------------------
 
 function makeLaneCache(S) {
@@ -262,7 +277,7 @@ function peel(S, snakes, rng, spec) {
       const d = headDir(S, seq);
       if (d < 0) continue;
       const L = lane(seq[seq.length - 1], d);
-      if (L.exit) out.push({ cells: seq, dir: d, len: L.cells.length });
+      if (L.exit && !selfTangled(S, seq, d, lane)) out.push({ cells: seq, dir: d, len: L.cells.length });
     }
     return out;
   };
@@ -297,7 +312,7 @@ function peel(S, snakes, rng, spec) {
   const discard = (a) => {
     for (const c of a.cells) if (own[c] === a.id) own[c] = -1;
   };
-  const isFree = (a) => laneClear(a.cells[a.cells.length - 1], a.dir);
+  const isFree = (a) => !selfTangled(S, a.cells, a.dir, lane) && laneClear(a.cells[a.cells.length - 1], a.dir);
 
   for (const sn of snakes) add(chooseOrientation(sn));
 
@@ -326,7 +341,7 @@ function peel(S, snakes, rng, spec) {
       const rev = a.cells.slice().reverse();
       const d = headDir(S, rev);
       if (calmOnly && faces(rev, d, a.id)) continue;
-      if (laneClear(rev[rev.length - 1], d)) {
+      if (laneClear(rev[rev.length - 1], d) && !selfTangled(S, rev, d, lane)) {
         a.cells = rev;
         a.dir = d;
         repairs.flip++;
@@ -355,7 +370,7 @@ function peel(S, snakes, rng, spec) {
           const seq = pc.seq;
           if (seq.length < 2) continue;
           const d = headDir(S, seq);
-          if (!laneClear(seq[seq.length - 1], d)) continue;
+          if (!laneClear(seq[seq.length - 1], d) || selfTangled(S, seq, d, lane)) continue;
           const score = Math.min(P.length, Q.length) + rng() * 0.5;
           if (!bestSplit || score > bestSplit.score) bestSplit = { a, seq, d, other: pc.other, score };
         }
@@ -467,12 +482,12 @@ export function clearOrder(S, list, lane) {
   for (let i = 0; i < n; i++) {
     const a = list[i];
     const L = lane(a.cells[a.cells.length - 1], a.dir);
-    if (!L.exit) {
+    if (!L.exit || selfTangled(S, a.cells, a.dir, lane)) {
       need[i] = -1;
       continue;
     }
     const by = new Set();
-    for (const c of L.cells) if (occ[c] !== -1 && occ[c] !== i) by.add(occ[c]);
+    for (const c of L.cells) if (occ[c] !== -1) by.add(occ[c]);
     need[i] = by.size;
     for (const j of by) unblocks[j].push(i);
     if (!by.size) queue.push(i);
@@ -507,7 +522,7 @@ function untangleFacing(S, peeled, lane, rng, repairs) {
     } else {
       const rev = a.cells.slice().reverse();
       const d = headDir(S, rev);
-      if (d >= 0 && lane(rev[rev.length - 1], d).exit) turn.push([{ cells: rev, dir: d }]);
+      if (d >= 0 && lane(rev[rev.length - 1], d).exit && !selfTangled(S, rev, d, lane)) turn.push([{ cells: rev, dir: d }]);
       const body = a.cells.slice(0, -1);
       const nose = a.cells[a.cells.length - 1];
       const bodyOpts = [];
@@ -516,7 +531,7 @@ function untangleFacing(S, peeled, lane, rng, repairs) {
       } else {
         for (const seq of [body, body.slice().reverse()]) {
           const k = headDir(S, seq);
-          if (k >= 0 && lane(seq[seq.length - 1], k).exit) bodyOpts.push({ cells: seq, dir: k });
+          if (k >= 0 && lane(seq[seq.length - 1], k).exit && !selfTangled(S, seq, k, lane)) bodyOpts.push({ cells: seq, dir: k });
         }
       }
       for (const bo of bodyOpts) {
@@ -538,6 +553,7 @@ function untangleFacing(S, peeled, lane, rng, repairs) {
         if (j < 0 || S.kind[nb * 4 + (S.arrive[c * 4 + k] ^ 1)] === 2) continue;
         if (cur[j].cells.length === 1) continue;
         const grown = { cells: [c, ...cur[j].cells], dir: cur[j].dir };
+        if (selfTangled(S, grown.cells, grown.dir, lane)) continue;
         const next = cur.slice();
         next[j] = grown;
         const order = clearOrder(S, next, lane);
@@ -580,7 +596,7 @@ function untangleFacing(S, peeled, lane, rng, repairs) {
       let f = 0;
       for (const r of rep) {
         const L = lane(r.cells[r.cells.length - 1], r.dir);
-        if (L.exit && L.cells.every((c) => occ[c] === -1 || (occ[c] === ai && r.cells.includes(c)))) f++;
+        if (L.exit && L.cells.every((c) => occ[c] === -1 || (occ[c] === ai && !rep.some((x) => x.cells.includes(c))))) f++;
       }
       return f;
     };
@@ -689,7 +705,7 @@ function clearRounds(S, list, lane) {
     for (const i of alive) {
       const a = list[i];
       const L = lane(a.cells[a.cells.length - 1], a.dir);
-      if (L.exit && L.cells.every((c) => occ[c] === -1 || occ[c] === i)) free.push(i);
+      if (L.exit && L.cells.every((c) => occ[c] === -1)) free.push(i);
     }
     if (!free.length) break;
     rounds.push(free.length);
@@ -710,11 +726,12 @@ export function occupancy(puzzle) {
 }
 
 // First arrow standing in this arrow's lane, and how many clear cells lie
-// before it. blocker -1 means the way out is clear.
+// before it. blocker -1 means the way out is clear. The arrow's own body
+// counts too: an arrow whose way out runs over itself is never free.
 export function firstBlocker(arrow, occ) {
   for (let i = 0; i < arrow.lane.length; i++) {
     const id = occ[arrow.lane[i]];
-    if (id !== -1 && id !== arrow.id) return { blocker: id, steps: i };
+    if (id !== -1) return { blocker: id, steps: i };
   }
   return { blocker: -1, steps: arrow.lane.length };
 }
