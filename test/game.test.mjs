@@ -99,7 +99,7 @@ const results = {};
   assert.equal(s1.lives, 4);
   const jab = game.anims[0];
   assert.ok(jab.dur >= 0.13 && jab.dur <= 0.45, 'jab is quick: ' + jab.dur);
-  const free = game.aimAt('free');
+  const free = game.aimAt('free', [jab.blocker]);
   tap(game, free.x, free.y, 10);
   assert.equal(game.snapshot().inFlight, 1, 'free tap still fires during the jab');
   let flashed = false;
@@ -208,7 +208,7 @@ const results = {};
   assert.ok(blocker != null, 'the arrow it would hit is marked');
   assert.ok(game.stage.guideMesh && game.stage.guideMesh.geometry.attributes.position.count > 0, 'guide line drawn');
   // Normal taps elsewhere still fire at once and the guide stays.
-  const f = game.aimAt('free');
+  const f = game.aimAt('free', [blocker]);
   tap(game, f.x, f.y, 600);
   assert.equal(game.left, left - 1, 'tap still fires instantly');
   assert.ok(game.guides.has(arrow.id), 'guide stays as a reference');

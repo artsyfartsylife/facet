@@ -648,10 +648,10 @@ export class Game {
   }
 
   // Screen point on a visible cell of an arrow (turns the shape to face it).
-  aimAt(kind) {
+  aimAt(kind, skip = []) {
     const wantFree = kind !== 'blocked';
     for (const a of this.puzzle.arrows) {
-      if (a.gone) continue;
+      if (a.gone || skip.includes(a.id)) continue;
       if ((firstBlocker(a, this.occ).blocker === -1) !== wantFree) continue;
       const c = a.cells[a.cells.length - 1];
       const S = this.puzzle.surface;

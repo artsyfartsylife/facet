@@ -1,4 +1,4 @@
-const CACHE = 'facet-v10';
+const CACHE = 'facet-v11';
 
 const ASSETS = [
   './',
