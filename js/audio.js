@@ -1,8 +1,9 @@
 // Sound. Each cleared arrow plays real recordings of a grand piano
 // (Salamander Grand Piano by Alexander Holm, CC BY 3.0), not synthesized
 // tones. Modes, switched with the Sound button in settings:
-//   'piece'  - every arrow plays the next notes of Beethoven's Für Elise, so
-//              the music goes as fast as you tap,
+//   'piece'  - every arrow plays the next notes of a piano piece, so the
+//              music goes as fast as you tap. Each level plays a new piece,
+//              fifteen in turn (see pieces.js),
 //   'chords' - every arrow plays the next note of a rolling arpeggio over
 //              four warm chords (D, A, B minor, G),
 //   'off'    - silent.
@@ -11,27 +12,17 @@
 // throws. A note that can't play yet (samples still loading) is just skipped,
 // and old notes are faded out so fast tapping never piles up voices.
 
+import { PIECES } from './pieces.js';
+
 export const MODES = ['piece', 'chords', 'off'];
-export const MODE_NAMES = { piece: 'Piano: Für Elise', chords: 'Piano: chords', off: 'Sound off' };
+export const MODE_NAMES = { piece: 'Piano pieces, a new one each level', chords: 'Piano: chords', off: 'Sound off' };
 
 // Recorded notes we ship, by MIDI number (sounds/pNN.mp3). Any other note is
 // played from the nearest one.
 export const SAMPLES = [39, 42, 45, 48, 51, 54, 57, 60, 63, 66, 69, 72, 75, 78];
 
-// Für Elise, opening section, as a stream of sixteenth notes: one step per
-// cleared arrow. A step can hold a melody note and a left-hand note together.
-// It loops at the repeat sign, just like the piece.
-export const PIECE = [
-  [76], [75],
-  [76], [75], [76], [71], [74], [72],
-  [69, 45], [52], [57], [60], [64], [69],
-  [71, 40], [52], [56], [64], [68], [71],
-  [72, 45], [52], [57], [64], [76], [75],
-  [76], [75], [76], [71], [74], [72],
-  [69, 45], [52], [57], [60], [64], [69],
-  [71, 40], [52], [56], [64], [72], [71],
-  [69, 45], [52], [57],
-];
+// The first piece, Für Elise (kept as PIECE for older callers).
+export const PIECE = PIECES[0].steps;
 
 // Chords: D, A, B minor, G. Each chord gets six arrows: its bass note on the
 // first, then up and back down through the chord.
@@ -59,6 +50,7 @@ export class Sfx {
     this.buffers = new Map();
     this.loading = null;
     this.step = 0;
+    this.piece = 0;
     this.voices = [];
     this.win = opts.window || (typeof window !== 'undefined' ? window : null);
     this.fetchFn = opts.fetch || (typeof fetch !== 'undefined' ? (u) => fetch(u) : null);
@@ -93,6 +85,13 @@ export class Sfx {
   // The next arrow starts the tune from the top.
   restartTune() {
     this.step = 0;
+  }
+
+  // Choose which piece plays (one per level). A new piece starts from the top.
+  setPiece(i) {
+    const n = ((Math.floor(i) || 0) % PIECES.length + PIECES.length) % PIECES.length;
+    if (n !== this.piece) this.step = 0;
+    this.piece = n;
   }
 
   audio() {
@@ -228,7 +227,8 @@ export class Sfx {
     const k = this.step++;
     this.safe((t) => {
       if (this.mode === 'piece') {
-        const notes = PIECE[k % PIECE.length];
+        const tune = PIECES[this.piece].steps;
+        const notes = tune[k % tune.length];
         this.note(notes[0], t, 0.5, 0.9);
         for (let i = 1; i < notes.length; i++) this.note(notes[i], t, 0.32, 1.2);
       } else {

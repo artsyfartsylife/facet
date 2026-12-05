@@ -132,6 +132,19 @@ html, body {
 .tray-row { display: flex; gap: 6px; }
 .text { background: #eef3f8; flex: 1; }
 .text.off { opacity: 0.55; }
+.level-row { display: flex; gap: 6px; align-items: center; }
+.step {
+  border: 0; background: #eef3f8; color: var(--ink); font: inherit; font-size: 22px; font-weight: 700;
+  width: 44px; min-height: 40px; border-radius: 999px; line-height: 1;
+}
+.step:disabled { opacity: 0.35; }
+#level-pick {
+  flex: 1; min-height: 40px; border: 0; border-radius: 999px; background: #eef3f8; color: var(--ink);
+  font: inherit; font-size: 16px; font-weight: 700; text-align: center; text-align-last: center;
+  padding: 0 12px; -webkit-appearance: none; appearance: none;
+}
+.now { margin: 0; font-size: 12px; color: var(--muted); text-align: center; min-height: 0; }
+.now:empty { display: none; }
 .credit { margin: 0; font-size: 10px; color: var(--muted); text-align: center; }
 
 .hint {

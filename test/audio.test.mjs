@@ -1,6 +1,7 @@
 // Piano sound: real samples, three modes, and it can never slow down or break
 // a move, however fast arrows are cleared.
 import assert from 'node:assert/strict';
+import { PIECES } from '../js/pieces.js';
 import { Sfx, MODES, PIECE, SAMPLES, MAX_VOICES, chordStep, CHORD_STEPS } from '../js/audio.js';
 import { makeGame } from './harness.mjs';
 import { firstBlocker } from '../js/generator.js';
@@ -40,6 +41,7 @@ const near = (m) => Math.min(...SAMPLES.map((s) => Math.abs(s - m)));
 
 // Every note we ask for is close to a recorded one.
 for (const step of PIECE) for (const m of step) assert.ok(near(m) <= 1.5, 'piece note ' + m + ' near a sample');
+for (const p of PIECES) for (const step of p.steps) for (const m of step) assert.ok(near(m) <= 3, p.name + ' note ' + m + ' near a sample');
 for (let k = 0; k < CHORD_STEPS; k++) for (const m of chordStep(k)) assert.ok(near(m) <= 1.5, 'chord note ' + m + ' near a sample');
 
 // Every sample file the code asks for is in the repo and in the offline cache.
@@ -121,11 +123,11 @@ for (const m of SAMPLES) {
   sfx.setMode('off');
 }
 
-// The game: the Sound button cycles Für Elise, chords, off and remembers it.
+// The game: the Sound button cycles piano pieces, chords, off and remembers it.
 {
   const { game, els, sfx } = makeGame({ difficulty: 'easy', level: 1 });
   assert.equal(game.soundMode, 'piece');
-  assert.equal(els['btn-sound'].textContent, 'Sound: Für Elise');
+  assert.equal(els['btn-sound'].textContent, 'Sound: Piano pieces');
   const seen = [];
   for (let i = 0; i < 3; i++) {
     game.cycleSound();

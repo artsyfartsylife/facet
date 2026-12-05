@@ -3,8 +3,9 @@ import { applyDrag, createSpin, rotateVec, mul } from './rotate.js';
 import { Stage, COLORS, motionPolyline, rainbow } from './render.js';
 import { AXES } from './surface.js';
 import { Sfx, MODES, MODE_NAMES } from './audio.js';
+import { PIECES, pieceFor } from './pieces.js';
 
-const SOUND_LABELS = { piece: 'Sound: Für Elise', chords: 'Sound: Chords', off: 'Sound: Off' };
+const SOUND_LABELS = { piece: 'Sound: Piano pieces', chords: 'Sound: Chords', off: 'Sound: Off' };
 
 const SAVE = 'facet.save.v2';
 const TAP_SLOP = 10; // px a finger may wander and still count as a tap
@@ -94,6 +95,10 @@ export class Game {
       sound: $('btn-sound'),
       toast: $('toast'),
       free: $('free-note'),
+      levelPick: $('level-pick'),
+      prev: $('btn-prev'),
+      nextBtn: $('btn-next'),
+      playing: $('now-playing'),
     };
     this.loadSave();
     if (!opts.headless) {
@@ -216,8 +221,30 @@ export class Game {
     this.stage.clearOrient();
     this.stage.load(puzzle);
     this.stage.applySpin(this.spin);
+    this.sound('setPiece', pieceFor(level));
     this.updateHud();
     this.prepareNext();
+  }
+
+  // Jump to any level of the current difficulty (the level picker and the
+  // skip buttons). Progress elsewhere is kept; this level becomes the saved one.
+  goToLevel(n) {
+    const level = Math.floor(Number(n));
+    if (!(level >= 1) || level === this.levels[this.difficulty]) {
+      this.updateHud();
+      return false;
+    }
+    this.levels[this.difficulty] = level;
+    this.next = null;
+    this.save();
+    this.hideToast();
+    this.loadLevel();
+    this.toast('Level ' + level, 700);
+    return true;
+  }
+
+  skipLevel(d) {
+    return this.goToLevel(this.levels[this.difficulty] + d);
   }
 
   restart() {
@@ -245,7 +272,7 @@ export class Game {
     }
   }
 
-  // Sound button: Für Elise, then chords, then off. Plays a note of the new
+  // Sound button: piano pieces, then chords, then off. Plays a note of the new
   // sound so the two can be compared right away.
   cycleSound() {
     this.soundMode = MODES[(MODES.indexOf(this.soundMode) + 1) % MODES.length];
@@ -280,6 +307,23 @@ export class Game {
       const on = btn.dataset.diff === diff;
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const level = this.levels[diff];
+    if (h.levelPick) {
+      const top = Math.max(200, level + 50);
+      const key = diff + ':' + top;
+      if (this.pickKey !== key) {
+        this.pickKey = key;
+        let html = '';
+        for (let i = 1; i <= top; i++) html += '<option value="' + i + '">Level ' + i + '</option>';
+        h.levelPick.innerHTML = html;
+      }
+      h.levelPick.value = String(level);
+    }
+    if (h.prev) h.prev.disabled = level <= 1;
+    if (h.playing) {
+      const p = PIECES[pieceFor(level)];
+      h.playing.textContent = this.soundMode === 'piece' ? '♪ ' + p.name + ' · ' + p.by : '';
     }
     if (h.sound) {
       h.sound.textContent = SOUND_LABELS[this.soundMode];
@@ -329,6 +373,14 @@ export class Game {
       this.restart();
     });
     this.hud.sound.addEventListener('click', () => this.cycleSound());
+    if (this.hud.levelPick) {
+      this.hud.levelPick.addEventListener('change', () => {
+        this.sound('unlock');
+        this.goToLevel(this.hud.levelPick.value);
+      });
+    }
+    if (this.hud.prev) this.hud.prev.addEventListener('click', () => this.skipLevel(-1));
+    if (this.hud.nextBtn) this.hud.nextBtn.addEventListener('click', () => this.skipLevel(1));
     this.doc.getElementById('btn-hint').addEventListener('click', () => {
       this.sound('unlock');
       this.hint();

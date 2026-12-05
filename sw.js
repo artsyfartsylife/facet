@@ -1,4 +1,4 @@
-const CACHE = 'facet-v15';
+const CACHE = 'facet-v16';
 
 const ASSETS = [
   './',
@@ -13,6 +13,7 @@ const ASSETS = [
   './js/rotate.js',
   './js/rng.js',
   './js/audio.js',
+  './js/pieces.js',
   './vendor/three.module.min.js',
   './vendor/LICENSE',
   './icons/apple-touch-icon.png',

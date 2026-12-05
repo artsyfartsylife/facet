@@ -33,10 +33,16 @@
       <button type="button" data-diff="medium">Medium</button>
       <button type="button" data-diff="hard">Hard</button>
     </div>
+    <div class="level-row">
+      <button type="button" id="btn-prev" class="step" aria-label="Previous level">‹</button>
+      <select id="level-pick" aria-label="Choose level"><option value="1">Level 1</option></select>
+      <button type="button" id="btn-next" class="step" aria-label="Next level">›</button>
+    </div>
     <div class="tray-row">
-      <button type="button" id="btn-sound" class="text" aria-pressed="true">Sound: Für Elise</button>
+      <button type="button" id="btn-sound" class="text" aria-pressed="true">Sound: Piano pieces</button>
       <button type="button" id="btn-restart" class="text">Restart</button>
     </div>
+    <p id="now-playing" class="now"></p>
     <p class="credit">Piano: Salamander Grand Piano by Alexander Holm, CC BY 3.0</p>
   </div>
   <button type="button" id="btn-hint" class="hint" aria-label="Hint">
@@ -46,6 +52,6 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="turn" class="turn" aria-live="polite"><div class="turn-icon"></div><p>Turn your phone upright to play</p></div>
   <noscript><p class="noscript">Facet needs JavaScript.</p></noscript>
-  <script type="module" src="./js/main.js?v=15"></script>
+  <script type="module" src="./js/main.js?v=16"></script>
 </body>
 </html>
