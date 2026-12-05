@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { makeGame, tap } from './harness.mjs';
 import { firstBlocker, generateLevel } from '../js/generator.js';
+import { AXES } from '../js/surface.js';
 
 const results = {};
 
@@ -184,6 +185,62 @@ const results = {};
   for (let k = 0; k < 10; k++) game.frame(0.01);
   results.frameMs8Flying = +((performance.now() - t0) / 10).toFixed(2);
   results.hardArrows = game.puzzle.arrows.length;
+}
+
+// 10. Long-press shows a guide line that stays; it never fires or costs a life.
+{
+  const { game } = makeGame({ difficulty: 'medium', level: 2 });
+  const b = game.aimAt('blocked');
+  const arrow = game.puzzle.arrows[b.id];
+  const lives = game.lives;
+  const left = game.left;
+  game.onDown({ pointerId: 700, clientX: b.x, clientY: b.y, timeStamp: 0 });
+  game.frame(1 / 60, 16);
+  assert.equal(game.guides.size, 0, 'no guide before the hold time');
+  game.pointers.get(700).t0 -= 500;
+  game.frame(1 / 60, 520);
+  assert.ok(game.guides.has(arrow.id), 'guide shown after holding');
+  game.onUp({ pointerId: 700, clientX: b.x, clientY: b.y, timeStamp: 520 });
+  assert.equal(game.left, left, 'long-press does not fire');
+  assert.equal(game.lives, lives, 'long-press costs no life');
+  assert.equal(game.anims.length, 0, 'no jab on long-press');
+  const blocker = [...game.guideBlockers][0];
+  assert.ok(blocker != null, 'the arrow it would hit is marked');
+  assert.ok(game.stage.guideMesh && game.stage.guideMesh.geometry.attributes.position.count > 0, 'guide line drawn');
+  // Normal taps elsewhere still fire at once and the guide stays.
+  const f = game.aimAt('free');
+  tap(game, f.x, f.y, 600);
+  assert.equal(game.left, left - 1, 'tap still fires instantly');
+  assert.ok(game.guides.has(arrow.id), 'guide stays as a reference');
+  // Clearing the way updates the line: keep firing free arrows until the
+  // guided arrow is free, and the line turns into a clear exit.
+  let guard = 0;
+  while (game.guideBlockers.size && guard++ < 500) {
+    const g = game.aimAt('free');
+    if (!g || g.id === arrow.id) break;
+    tap(game, g.x, g.y);
+  }
+  results.guideUpdatesAfter = guard + ' taps';
+  // Hold the same arrow again to remove its line.
+  game.stage.orientNormal([0, 0, 1]);
+  const S = game.puzzle.surface;
+  const head = arrow.cells[arrow.cells.length - 1];
+  game.stage.orientNormal(AXES[S.nd[head]]);
+  game.stage.updateCamera();
+  const p = game.stage.projectCell(head);
+  game.onDown({ pointerId: 701, clientX: p.x, clientY: p.y, timeStamp: 900 });
+  game.pointers.get(701).t0 -= 500;
+  game.frame(1 / 60, 1400);
+  game.onUp({ pointerId: 701, clientX: p.x, clientY: p.y, timeStamp: 1400 });
+  assert.equal(game.guides.size, 0, 'holding again removes the line');
+  assert.equal(game.stage.guideMesh, null);
+  // A drag that starts on an arrow is never a long-press.
+  game.onDown({ pointerId: 702, clientX: p.x, clientY: p.y });
+  game.onMove({ pointerId: 702, clientX: p.x + 40, clientY: p.y });
+  game.pointers.get(702).t0 -= 500;
+  game.frame(1 / 60);
+  game.onUp({ pointerId: 702, clientX: p.x + 40, clientY: p.y });
+  assert.equal(game.guides.size, 0, 'drag does not add a guide');
 }
 
 console.log(JSON.stringify(results, null, 1));

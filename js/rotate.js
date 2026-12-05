@@ -1,8 +1,7 @@
-// Yaw + pitch. The shape rotates so the surface follows the finger:
-// drag right moves the front face right, drag up moves it up.
-// Pitch is clamped so the shape cannot flip upside down.
-
-export const PITCH_MAX = 1.05;
+// Free trackball rotation. The orientation is a quaternion, and every drag
+// turns the shape about the screen's own axes, so it follows the finger and
+// can be turned any number of times in any direction (no stops, no lock).
+// Drag right moves the front face right, drag up moves it up.
 
 export function clamp(v, a, b) {
   return Math.max(a, Math.min(b, v));
@@ -34,21 +33,35 @@ export function rotateVec(q, x, y, z) {
   };
 }
 
+function normalize(q) {
+  const l = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  q.x /= l;
+  q.y /= l;
+  q.z /= l;
+  q.w /= l;
+  return q;
+}
+
+// yaw and pitch only set the starting view; after that they just add up.
 export function createSpin(yaw = 0.62, pitch = -0.42) {
-  return { yaw, pitch: clamp(pitch, -PITCH_MAX, PITCH_MAX) };
+  const q = mul(axisAngle(1, 0, 0, pitch), axisAngle(0, 1, 0, yaw));
+  return { yaw, pitch, q };
 }
 
 // dx > 0 is a finger moving right. dy > 0 is a finger moving down the screen.
 export function applyDrag(spin, dx, dy, sens = 0.008) {
+  const len = Math.hypot(dx, dy);
+  if (len === 0) return spin;
   spin.yaw += dx * sens;
-  spin.pitch = clamp(spin.pitch + dy * sens, -PITCH_MAX, PITCH_MAX);
+  spin.pitch += dy * sens;
+  // Turn about the screen axis at right angles to the finger's motion.
+  const turn = axisAngle(dy / len, dx / len, 0, len * sens);
+  spin.q = normalize(mul(turn, spin.q));
   return spin;
 }
 
 export function quaternion(spin) {
-  const qy = axisAngle(0, 1, 0, spin.yaw);
-  const qx = axisAngle(1, 0, 0, spin.pitch);
-  return mul(qx, qy);
+  return spin.q;
 }
 
 export function frontPoint(spin) {

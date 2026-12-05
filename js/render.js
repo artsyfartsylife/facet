@@ -15,6 +15,8 @@ export const COLORS = {
   ink: hex('#151515'),
   red: hex('#e5383b'),
   blue: hex('#2f6bff'),
+  amber: hex('#ff9f1c'),
+  green: hex('#1fb96b'),
 };
 
 function hex(h) {
@@ -277,6 +279,15 @@ export class Stage {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
     });
+    this.guideMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -6,
+    });
+    this.guideMesh = null;
     this.pool = [];
     this.resize();
   }
@@ -292,7 +303,71 @@ export class Stage {
     }
     this.surfaceMesh = null;
     this.arrowMesh = null;
+    this.setGuides([]);
     for (const p of this.pool) p.visible = false;
+  }
+
+  // Dashed guide lines from arrow heads along their lanes. Each guide is
+  // { arrow, steps, blocked }: blocked lines stop at the blocking cell, clear
+  // ones run off the edge with a small arrowhead.
+  setGuides(guides) {
+    if (this.guideMesh) {
+      this.pivot.remove(this.guideMesh);
+      this.guideMesh.geometry.dispose();
+      this.guideMesh = null;
+      this.dirty = true;
+    }
+    if (!guides.length || !this.S) return;
+    const S = this.S;
+    const s = S.s;
+    const lift = LIFT * s * 7;
+    const hw = 0.1 * s;
+    const DASH = 0.42 * s;
+    const GAP = 0.26 * s;
+    const lines = [];
+    let total = 0;
+    for (const g of guides) {
+      const a = g.arrow;
+      const head = a.cells[a.cells.length - 1];
+      const n = AXES[S.nd[head]];
+      const D = dirVec(S.nd[head], a.dir);
+      const P = (c, k) => [
+        S.pos[c * 3] + n[0] * lift + D[0] * s * k,
+        S.pos[c * 3 + 1] + n[1] * lift + D[1] * s * k,
+        S.pos[c * 3 + 2] + n[2] * lift + D[2] * s * k,
+      ];
+      const start = P(head, 0.62);
+      let end;
+      if (g.blocked) end = P(a.lane[g.steps], -0.5);
+      else end = a.lane.length ? P(a.lane[a.lane.length - 1], 1.6) : P(head, 2.1);
+      const L = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+      const color = g.blocked ? COLORS.amber : COLORS.green;
+      const dashes = [];
+      for (let t = 0; t < L - 1e-6; t += DASH + GAP) {
+        const t1 = Math.min(L, t + DASH);
+        dashes.push([t / L, t1 / L]);
+      }
+      lines.push({ start, end, n, color, dashes, blocked: g.blocked });
+      total += dashes.length * 9 + 3;
+    }
+    const pos = new Float32Array(total * 3);
+    const col = new Float32Array(total * 3);
+    let at = 0;
+    for (const ln of lines) {
+      const pt = (f) => lerp3(ln.start, ln.end, f);
+      ln.dashes.forEach(([f0, f1], i) => {
+        const last = i === ln.dashes.length - 1 && !ln.blocked;
+        at += emitStroke(pos, col, at, [pt(f0), pt(f1)], [ln.n], [false, false], hw, last ? 0.45 * s : 0, last ? 0.26 * s : 0, () => ln.color);
+      });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, at * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col.subarray(0, at * 3), 3));
+    this.guideMesh = new THREE.Mesh(geo, this.guideMat);
+    this.guideMesh.frustumCulled = false;
+    this.guideMesh.renderOrder = 2;
+    this.pivot.add(this.guideMesh);
+    this.dirty = true;
   }
 
   load(puzzle) {

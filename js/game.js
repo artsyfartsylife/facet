@@ -7,6 +7,7 @@ import { Sfx } from './audio.js';
 const SAVE = 'facet.save.v2';
 const TAP_SLOP = 10; // px a finger may wander and still count as a tap
 const PINCH_SLOP = 12;
+const LONG_MS = 380; // hold this long without moving to show an arrow's guide line
 
 const HEART =
   '<svg viewBox="0 0 24 24" class="heart" aria-hidden="true"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"/></svg>';
@@ -38,6 +39,8 @@ export class Game {
     this.hintId = -1;
     this.hintLeft = 0;
     this.flashes = new Map();
+    this.guides = new Set(); // arrow ids with a guide line showing
+    this.guideBlockers = new Set();
     this.pointers = new Map();
     this.pinch = null;
     this.settingsOpen = false;
@@ -145,6 +148,8 @@ export class Game {
     this.phase = 'play';
     this.anims = [];
     this.flashes.clear();
+    this.guides.clear();
+    this.guideBlockers.clear();
     this.hintId = -1;
     this.stage.clearOrient();
     this.stage.load(puzzle);
@@ -281,7 +286,17 @@ export class Game {
     } catch (err) {
       /* synthesized or already gone */
     }
-    this.pointers.set(e.pointerId, { x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY, moved: 0, drag: false, pinch: false });
+    this.pointers.set(e.pointerId, {
+      x0: e.clientX,
+      y0: e.clientY,
+      lx: e.clientX,
+      ly: e.clientY,
+      t0: now(),
+      moved: 0,
+      drag: false,
+      pinch: false,
+      long: false,
+    });
     this.yawVel = 0;
     this.pitchVel = 0;
     this.sfx.unlock();
@@ -331,7 +346,7 @@ export class Game {
     const p = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinch = null;
-    if (!p || p.drag || p.pinch || p.moved > TAP_SLOP) return;
+    if (!p || p.drag || p.pinch || p.long || p.moved > TAP_SLOP) return;
     if (this.phase === 'dead') {
       if (this.pointers.size === 0) {
         this.hideToast();
@@ -356,6 +371,59 @@ export class Game {
     };
   }
 
+  // A finger held still on an arrow shows (or hides) its guide line.
+  checkLongPress() {
+    if (this.pointers.size !== 1 || this.phase !== 'play') return;
+    const p = this.pointers.values().next().value;
+    if (p.long || p.drag || p.pinch || p.moved > TAP_SLOP) return;
+    if (now() - p.t0 < LONG_MS) return;
+    p.long = true;
+    this.toggleGuideAt(p.lx, p.ly);
+  }
+
+  toggleGuideAt(x, y) {
+    if (!this.puzzle) return null;
+    this.stage.updateCamera();
+    const cell = this.stage.pickCell(x, y);
+    if (cell < 0) return null;
+    const id = this.occ[cell];
+    if (id < 0) return null;
+    if (this.guides.has(id)) this.guides.delete(id);
+    else this.guides.add(id);
+    this.refreshGuides();
+    this.sfx.click();
+    try {
+      if (this.win.navigator && this.win.navigator.vibrate) this.win.navigator.vibrate(8);
+    } catch (e) {
+      /* not supported */
+    }
+    return id;
+  }
+
+  // Rebuild guide lines after anything moves: a line runs until the arrow it
+  // would hit now, and that arrow is tinted amber.
+  refreshGuides() {
+    const list = [];
+    const blockers = new Set();
+    for (const id of [...this.guides]) {
+      const a = this.puzzle.arrows[id];
+      if (!a || a.gone) {
+        this.guides.delete(id);
+        continue;
+      }
+      const { blocker, steps } = firstBlocker(a, this.occ);
+      list.push({ arrow: a, steps, blocked: blocker !== -1 });
+      if (blocker !== -1) blockers.add(blocker);
+    }
+    const old = this.guideBlockers;
+    this.guideBlockers = blockers;
+    for (const id of new Set([...old, ...blockers])) {
+      const a = this.puzzle.arrows[id];
+      if (a && !a.gone && !this.flashes.has(id)) this.stage.setColor(a, this.baseColor(a));
+    }
+    this.stage.setGuides(list);
+  }
+
   dragBy(dx, dy) {
     this.stage.clearOrient();
     applyDrag(this.spin, dx, dy, 0.0075);
@@ -378,6 +446,7 @@ export class Game {
 
   baseColor(a) {
     if (a.id === this.hintId) return COLORS.blue;
+    if (this.guideBlockers.has(a.id)) return COLORS.amber;
     if (a.tried) return COLORS.red;
     return COLORS.ink;
   }
@@ -399,6 +468,7 @@ export class Game {
       this.flashes.delete(arrow.id);
       this.stage.setVisible(arrow, false);
       this.sfx.slide();
+      if (this.guides.size) this.refreshGuides();
       if (this.left === 0) {
         this.win_();
         return true;
@@ -544,6 +614,7 @@ export class Game {
   }
 
   frame(dt, t) {
+    if (this.pointers.size === 1) this.checkLongPress();
     if (this.pointers.size === 0 && (Math.abs(this.yawVel) > 0.15 || Math.abs(this.pitchVel) > 0.15)) {
       this.dragBy(this.yawVel, this.pitchVel);
       this.yawVel *= 0.9;
