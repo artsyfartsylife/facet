@@ -56,13 +56,13 @@ export function makeGame(opts = {}) {
   const canvas = fakeCanvas();
   const renderer = stubRenderer();
   const stage = new Stage(canvas, { renderer });
-  const sfx = { setMuted() {}, unlock() {}, slide() {}, bump() {}, chime() {}, click() {} };
+  const sfx = { calls: [], setMode(m) { this.calls.push('mode:' + m); }, unlock() {}, slide() { this.calls.push('slide'); }, bump() { this.calls.push('bump'); }, chime() { this.calls.push('chime'); }, click() {} };
   const game = new Game(canvas, { document: doc, window: win, stage, sfx, headless: true });
   if (opts.difficulty) game.difficulty = opts.difficulty;
   if (opts.level) game.levels[game.difficulty] = opts.level;
   game.loadLevel();
   clearTimeout(game.nextTimer);
-  return { game, stage, renderer, els };
+  return { game, stage, renderer, els, sfx };
 }
 
 let pid = 1;

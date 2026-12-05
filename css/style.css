@@ -132,6 +132,7 @@ html, body {
 .tray-row { display: flex; gap: 6px; }
 .text { background: #eef3f8; flex: 1; }
 .text.off { opacity: 0.55; }
+.credit { margin: 0; font-size: 10px; color: var(--muted); text-align: center; }
 
 .hint {
   position: fixed;

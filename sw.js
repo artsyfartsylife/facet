@@ -1,4 +1,4 @@
-const CACHE = 'facet-v13';
+const CACHE = 'facet-v14';
 
 const ASSETS = [
   './',
@@ -19,6 +19,20 @@ const ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
+  './sounds/p39.mp3',
+  './sounds/p42.mp3',
+  './sounds/p45.mp3',
+  './sounds/p48.mp3',
+  './sounds/p51.mp3',
+  './sounds/p54.mp3',
+  './sounds/p57.mp3',
+  './sounds/p60.mp3',
+  './sounds/p63.mp3',
+  './sounds/p66.mp3',
+  './sounds/p69.mp3',
+  './sounds/p72.mp3',
+  './sounds/p75.mp3',
+  './sounds/p78.mp3',
 ];
 
 self.addEventListener('install', (event) => {

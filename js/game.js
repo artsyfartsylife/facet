@@ -2,7 +2,9 @@ import { generateLevel, occupancy, firstBlocker } from './generator.js';
 import { applyDrag, createSpin, rotateVec, mul } from './rotate.js';
 import { Stage, COLORS, motionPolyline, rainbow } from './render.js';
 import { AXES } from './surface.js';
-import { Sfx } from './audio.js';
+import { Sfx, MODES, MODE_NAMES } from './audio.js';
+
+const SOUND_LABELS = { piece: 'Sound: Für Elise', chords: 'Sound: Chords', off: 'Sound: Off' };
 
 const SAVE = 'facet.save.v2';
 const TAP_SLOP = 10; // px a finger may wander and still count as a tap
@@ -57,7 +59,7 @@ export class Game {
     this.pitchVel = 0;
     this.difficulty = 'easy';
     this.levels = { easy: 1, medium: 1, hard: 1 };
-    this.soundOn = true;
+    this.soundMode = 'piece';
     this.phase = 'play';
     this.anims = [];
     this.puzzle = null;
@@ -111,19 +113,20 @@ export class Game {
           if (n >= 1) this.levels[k] = n;
         }
         if (['easy', 'medium', 'hard'].includes(data.difficulty)) this.difficulty = data.difficulty;
-        if (typeof data.sound === 'boolean') this.soundOn = data.sound;
+        if (MODES.includes(data.soundMode)) this.soundMode = data.soundMode;
+        else if (data.sound === false) this.soundMode = 'off';
       }
     } catch (e) {
       /* ignore */
     }
-    this.sfx.setMuted(!this.soundOn);
+    this.sound('setMode', this.soundMode);
   }
 
   save() {
     try {
       this.win.localStorage.setItem(
         SAVE,
-        JSON.stringify({ ...this.levels, difficulty: this.difficulty, sound: this.soundOn })
+        JSON.stringify({ ...this.levels, difficulty: this.difficulty, soundMode: this.soundMode })
       );
     } catch (e) {
       /* ignore */
@@ -205,9 +208,32 @@ export class Game {
     const done = this.levels[this.difficulty];
     this.levels[this.difficulty] = done + 1;
     this.save();
-    this.sfx.chime();
+    this.sound('chime');
     this.toast('Level ' + done + ' ✓', 700);
     this.loadLevel();
+  }
+
+  // ---- sound ----------------------------------------------------------
+  // Sound can never hold up or break a move: every call is fenced off.
+  sound(name, arg) {
+    try {
+      const f = this.sfx && this.sfx[name];
+      if (typeof f === 'function') f.call(this.sfx, arg);
+    } catch (e) {
+      /* no sound this time */
+    }
+  }
+
+  // Sound button: Für Elise, then chords, then off. Plays a note of the new
+  // sound so the two can be compared right away.
+  cycleSound() {
+    this.soundMode = MODES[(MODES.indexOf(this.soundMode) + 1) % MODES.length];
+    this.sound('setMode', this.soundMode);
+    this.sound('unlock');
+    this.sound('slide');
+    this.save();
+    this.updateHud();
+    this.toast(MODE_NAMES[this.soundMode], 900);
   }
 
   // ---- HUD ------------------------------------------------------------
@@ -235,8 +261,9 @@ export class Game {
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     if (h.sound) {
-      h.sound.classList.toggle('off', !this.soundOn);
-      h.sound.setAttribute('aria-pressed', this.soundOn ? 'true' : 'false');
+      h.sound.textContent = SOUND_LABELS[this.soundMode];
+      h.sound.classList.toggle('off', this.soundMode === 'off');
+      h.sound.setAttribute('aria-pressed', this.soundMode === 'off' ? 'false' : 'true');
     }
   }
 
@@ -263,7 +290,7 @@ export class Game {
       this.settingsOpen = !this.settingsOpen;
       this.hud.tray.classList.toggle('open', this.settingsOpen);
       this.hud.gear.setAttribute('aria-expanded', this.settingsOpen ? 'true' : 'false');
-      this.sfx.unlock();
+      this.sound('unlock');
     });
     this.hud.tray.addEventListener('click', (e) => {
       const diff = e.target.closest('[data-diff]');
@@ -276,22 +303,13 @@ export class Game {
       }
     });
     this.doc.getElementById('btn-restart').addEventListener('click', () => {
-      this.sfx.unlock();
+      this.sound('unlock');
       this.hideToast();
       this.restart();
     });
-    this.hud.sound.addEventListener('click', () => {
-      this.soundOn = !this.soundOn;
-      this.sfx.setMuted(!this.soundOn);
-      if (this.soundOn) {
-        this.sfx.unlock();
-        this.sfx.click();
-      }
-      this.save();
-      this.updateHud();
-    });
+    this.hud.sound.addEventListener('click', () => this.cycleSound());
     this.doc.getElementById('btn-hint').addEventListener('click', () => {
-      this.sfx.unlock();
+      this.sound('unlock');
       this.hint();
     });
   }
@@ -337,7 +355,7 @@ export class Game {
     });
     this.yawVel = 0;
     this.pitchVel = 0;
-    this.sfx.unlock();
+    this.sound('unlock');
     if (this.settingsOpen) {
       this.settingsOpen = false;
       this.hud.tray.classList.remove('open');
@@ -429,7 +447,7 @@ export class Game {
     if (this.guides.has(id)) this.guides.delete(id);
     else this.guides.add(id);
     this.refreshGuides();
-    this.sfx.click();
+    this.sound('click');
     try {
       if (this.win.navigator && this.win.navigator.vibrate) this.win.navigator.vibrate(8);
     } catch (e) {
@@ -508,7 +526,7 @@ export class Game {
       this.hideFree();
       this.flashes.delete(arrow.id);
       this.stage.setVisible(arrow, false);
-      this.sfx.slide();
+      this.sound('slide');
       if (this.guides.size) this.refreshGuides();
       if (this.left === 0) {
         this.win_();
@@ -530,7 +548,7 @@ export class Game {
     }
     // Blocked: slither up to the blocker, hit it, snap back.
     this.bumps++;
-    this.sfx.bump();
+    this.sound('bump');
     arrow.tried = true;
     const reach = steps * S.s + 0.28 * S.s;
     const fwd = 0.05 + steps * 0.018;
@@ -650,7 +668,7 @@ export class Game {
     this.yawVel = 0;
     this.pitchVel = 0;
     this.turnTo(best);
-    this.sfx.click();
+    this.sound('click');
   }
 
   // The direction (in shape space) to look at an arrow's nose from: its face,
